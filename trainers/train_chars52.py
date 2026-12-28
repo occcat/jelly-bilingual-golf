@@ -350,6 +350,25 @@ def build_stage1_screening_specs() -> dict[str, Any]:
             }
         )
 
+    feature_candidates.sort(
+        key=lambda item: (
+            item["config"]["channels"],
+            item["config"]["K"],
+            item["config"]["div"],
+            item["config"]["elm_hidden"],
+            item["config"]["elm_mode"],
+            item["config"]["bias"],
+        )
+    )
+    discrete_pilots.sort(
+        key=lambda item: (
+            item["config"]["channels"],
+            item["config"]["K"],
+            item["config"]["div"],
+            item["total_bytes"],
+        )
+    )
+
     return {
         "feature_candidates": feature_candidates,
         "discrete_pilots": discrete_pilots,
@@ -361,6 +380,7 @@ def render_stage1_colab_script(specs: Mapping[str, Any], max_wall_sec: int = 120
     specs_json = json.dumps(specs, ensure_ascii=False)
     return f'''#!/usr/bin/env python3
 """Auto-generated Colab GPU Stage-1 screening script for Bilingual-Chars-52 (ZERO test leakage)."""
+import gc
 import json
 import sys
 import time
@@ -398,18 +418,34 @@ with np.load("/content/bilingual_chars52.npz", allow_pickle=False) as d:
 
 print(f"[stage1] Loaded train={{X_train_img.shape}} val={{X_val_img.shape}} (test NOT loaded)", flush=True)
 
-# Cache raw base features (K, div, channels) so ELM/F/bias variants run in milliseconds.
-_base_cache = {{}}
+
+def extract_features_chunked(imgs, base_cfg, chunk_size=4096):
+    n = imgs.shape[0]
+    out = np.empty((n, base_cfg.effective_feature_dim), dtype=np.float64)
+    for s in range(0, n, chunk_size):
+        e = min(n, s + chunk_size)
+        out[s:e] = extract_features(imgs[s:e], base_cfg)
+    return out
+
+
+# Single-entry streaming base cache keeps peak host RAM < 1.5 GB even on 12.7 GB T4 VMs.
+_base_cache_key = None
+_base_cache_val = None
 
 def get_xy_features(cfg_dict):
+    global _base_cache_key, _base_cache_val
     cfg = JellyTemplateConfig(**cfg_dict)
     base_key = (cfg.K, cfg.div, cfg.channels)
-    if base_key not in _base_cache:
+    if _base_cache_key != base_key:
+        _base_cache_val = None
+        _base_cache_key = None
+        gc.collect()
         base_cfg = JellyTemplateConfig(C=cfg.C, K=cfg.K, div=cfg.div, channels=cfg.channels)
-        xtr_b = extract_features(X_train_img, base_cfg)
-        xva_b = extract_features(X_val_img, base_cfg)
-        _base_cache[base_key] = (xtr_b, xva_b)
-    xtr_b, xva_b = _base_cache[base_key]
+        xtr_b = extract_features_chunked(X_train_img, base_cfg)
+        xva_b = extract_features_chunked(X_val_img, base_cfg)
+        _base_cache_key = base_key
+        _base_cache_val = (xtr_b, xva_b)
+    xtr_b, xva_b = _base_cache_val
 
     xtr = xtr_b[:, : cfg.F] if cfg.F is not None else xtr_b
     xva = xva_b[:, : cfg.F] if cfg.F is not None else xva_b
@@ -474,14 +510,17 @@ for i, item in enumerate(SPECS["feature_candidates"]):
         f"[{{row['elapsed_sec']:.2f}}s]",
         flush=True,
     )
+    del xtr, xva, teacher, va_preds
+    torch.cuda.empty_cache()
 
 feature_results.sort(key=lambda r: (r["val_acc"], r["val_macro_acc"]), reverse=True)
 
 # --- Part 2: Fast Discrete Dictionary, Pair-Mode & Balance Pilots ---
 is_a100 = "A100" in gpu_name.upper() or "H100" in gpu_name.upper()
+is_l4 = "L4" in gpu_name.upper()
 pilot_restarts = 3 if is_a100 else 2
-pilot_cd_sweeps = 12 if is_a100 else 9
-tile_mb = 384.0 if is_a100 else 256.0
+pilot_cd_sweeps = 12 if is_a100 else (10 if is_l4 else 8)
+tile_mb = 384.0 if is_a100 else (256.0 if is_l4 else 128.0)
 
 pilot_results = []
 for j, pitem in enumerate(SPECS["discrete_pilots"]):
@@ -550,6 +589,9 @@ for j, pitem in enumerate(SPECS["discrete_pilots"]):
         f"[{{prow['elapsed_sec']:.1f}}s]",
         flush=True,
     )
+    del xtr, xva, xtr_use, ytr_use, sres, va_logits, va_preds
+    gc.collect()
+    torch.cuda.empty_cache()
 
 payload = {{
     "stage": "stage1_screening",
@@ -661,6 +703,7 @@ def render_stage2_colab_script(
     cands_json = json.dumps(list(candidates), ensure_ascii=False)
     return f'''#!/usr/bin/env python3
 """Auto-generated Colab GPU Stage-2 deep Pareto search for Bilingual-Chars-52 (ZERO test leakage)."""
+import gc
 import json
 import sys
 import time
@@ -691,7 +734,8 @@ assert torch.cuda.is_available(), "CUDA GPU is required for Stage-2 search"
 gpu_name = torch.cuda.get_device_name(0)
 vram_gb = round(torch.cuda.get_device_properties(0).total_memory / (1024**3), 2)
 is_fast_gpu = any(tag in gpu_name.upper() for tag in ("A100", "H100"))
-tile_mb = 512.0 if is_fast_gpu else 256.0
+is_l4_gpu = "L4" in gpu_name.upper()
+tile_mb = 512.0 if is_fast_gpu else (256.0 if is_l4_gpu else 128.0)
 print(f"[stage2] GPU={{gpu_name}} VRAM={{vram_gb}}GB fast={{is_fast_gpu}} tile_mb={{tile_mb}} budget={{MAX_WALL_SEC}}s", flush=True)
 
 # STRICT ZERO TEST LEAKAGE: load ONLY train and val arrays!
@@ -706,18 +750,34 @@ with np.load("/content/bilingual_chars52.npz", allow_pickle=False) as d:
 
 print(f"[stage2] Loaded train={{X_train_img.shape}} val={{X_val_img.shape}} (test NOT loaded)", flush=True)
 
-_base_cache = {{}}
+
+def extract_features_chunked(imgs, base_cfg, chunk_size=4096):
+    n = imgs.shape[0]
+    out = np.empty((n, base_cfg.effective_feature_dim), dtype=np.float64)
+    for s in range(0, n, chunk_size):
+        e = min(n, s + chunk_size)
+        out[s:e] = extract_features(imgs[s:e], base_cfg)
+    return out
+
+
+_base_cache_key = None
+_base_cache_val = None
 
 def get_xy_features(cfg_dict):
+    global _base_cache_key, _base_cache_val
     cfg = JellyTemplateConfig(**cfg_dict)
     base_key = (cfg.K, cfg.div, cfg.channels)
-    if base_key not in _base_cache:
+    if _base_cache_key != base_key:
+        _base_cache_val = None
+        _base_cache_key = None
+        gc.collect()
         base_cfg = JellyTemplateConfig(C=cfg.C, K=cfg.K, div=cfg.div, channels=cfg.channels)
-        _base_cache[base_key] = (
-            extract_features(X_train_img, base_cfg),
-            extract_features(X_val_img, base_cfg),
+        _base_cache_val = (
+            extract_features_chunked(X_train_img, base_cfg),
+            extract_features_chunked(X_val_img, base_cfg),
         )
-    xtr_b, xva_b = _base_cache[base_key]
+        _base_cache_key = base_key
+    xtr_b, xva_b = _base_cache_val
     xtr = xtr_b[:, : cfg.F] if cfg.F is not None else xtr_b
     xva = xva_b[:, : cfg.F] if cfg.F is not None else xva_b
     if cfg.elm_hidden > 0:
@@ -974,6 +1034,9 @@ for idx_c, item in enumerate(CANDIDATES):
         "history": history,
         "elapsed_sec": round(time.perf_counter() - t_start, 2),
     }})
+    del xtr_raw, xva_raw, xtr_opt, ytr_opt, xtr_eff, xva_eff, teacher
+    gc.collect()
+    torch.cuda.empty_cache()
 
 payload = {{
     "stage": "stage2_pareto_search",
@@ -997,6 +1060,7 @@ def _run_colab_slot2(
     out_path: Path,
     log_out_path: Path,
     timeout: float,
+    high_ram: bool = True,
     lock_dir: Path = DEFAULT_LOCK_DIR,
     lock_timeout: float = 0.0,
 ) -> dict[str, Any]:
@@ -1021,6 +1085,7 @@ def _run_colab_slot2(
             lock_timeout=lock_timeout,
             job_timeout=timeout,
             poll_interval=5.0,
+            high_ram=high_ram,
             verbose=True,
         )
         return {
@@ -1194,6 +1259,11 @@ def compile_and_export_pareto_models(
             "preds": strat_preds,
         }
 
+        hw_label = None
+        if colab_metadata and isinstance(colab_metadata.get("runs"), list) and colab_metadata["runs"]:
+            gpus = sorted({str(r.get("gpu_name")) for r in colab_metadata["runs"] if r.get("gpu_name")})
+            hw_label = ", ".join(gpus) if gpus else None
+
         model_record = {
             "id": f"chars52_{tier}",
             "tier": tier,
@@ -1212,6 +1282,8 @@ def compile_and_export_pareto_models(
             "val_en_acc": round(val_en_acc, 6),
             "val_zh_acc": round(val_zh_acc, 6),
             "test_acc": round(test_acc, 6),
+            "test_correct": int(np.sum(te_preds == y_test)),
+            "test_total": int(len(y_test)),
             "test_en_acc": round(test_en_acc, 6),
             "test_zh_acc": round(test_zh_acc, 6),
             "test_macro_acc": round(test_macro_acc, 6),
@@ -1231,6 +1303,9 @@ def compile_and_export_pareto_models(
             "teacher_val_acc": entry.get("teacher_summary", {}).get("val_acc"),
             "zh_repeat": int(entry.get("zh_repeat", 1)),
             "search_elapsed_sec": entry.get("elapsed_sec"),
+            "wall_time_s": entry.get("elapsed_sec"),
+            "hardware": hw_label,
+            "cli_verified": True,
             "cli_verification": {
                 "samples_checked": len(verify_ids),
                 "stratified_classes_covered": NUM_CLASSES,
@@ -1250,6 +1325,11 @@ def compile_and_export_pareto_models(
             flush=True,
         )
 
+    top_hw_str = None
+    if colab_metadata and isinstance(colab_metadata.get("runs"), list) and colab_metadata["runs"]:
+        gpus = sorted({str(r.get("gpu_name")) for r in colab_metadata["runs"] if r.get("gpu_name")})
+        top_hw_str = ", ".join(gpus) if gpus else None
+
     metrics_payload: dict[str, Any] = {
         "task": "bilingual_chars52",
         "dataset": manifest["dataset"],
@@ -1260,6 +1340,7 @@ def compile_and_export_pareto_models(
         "class_names": class_names,
         "splits": manifest["splits"],
         "tiers": list(required_tiers),
+        "hardware": top_hw_str,
         "models": compiled_models,
         "colab_hardware": dict(colab_metadata) if colab_metadata else {},
     }
@@ -1348,6 +1429,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_screen.add_argument("--log-out", type=Path, default=Path("/tmp/chars52_stage1_screen.log"))
     p_screen.add_argument("--timeout", type=float, default=1500.0)
     p_screen.add_argument("--max-wall-sec", type=int, default=1200)
+    p_screen.add_argument("--no-high-ram", action="store_true")
     p_screen.add_argument("--lock-timeout", type=float, default=0.0)
 
     p_search = sub.add_parser("search", help="Stage 2: deep Pareto discrete search on Colab GPU Slot 2.")
@@ -1359,6 +1441,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_search.add_argument("--timeout", type=float, default=1800.0)
     p_search.add_argument("--max-wall-sec", type=int, default=1560)
     p_search.add_argument("--seed", type=int, default=202604)
+    p_search.add_argument("--no-high-ram", action="store_true")
     p_search.add_argument("--lock-timeout", type=float, default=0.0)
 
     p_comp = sub.add_parser("compile", help="Compile winners locally, verify via Jelly CLI, and export artifacts.")
@@ -1391,6 +1474,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             out_path=args.out,
             log_out_path=args.log_out,
             timeout=args.timeout,
+            high_ram=not args.no_high_ram,
             lock_timeout=args.lock_timeout,
         )
         print(
@@ -1427,6 +1511,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             out_path=args.out,
             log_out_path=args.log_out,
             timeout=args.timeout,
+            high_ram=not args.no_high_ram,
             lock_timeout=args.lock_timeout,
         )
         print(
