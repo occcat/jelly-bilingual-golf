@@ -870,16 +870,16 @@ def run_annealed_soft_search(xtr_eff_s, xva_eff_s, D, num_restarts, base_seed, d
     N, F = X_tr.shape
     V, C = D_t.shape
 
-    # Curated hyperparameter schedule diversity proven in C=52 ablations
+    # Curated hyperparameter schedule diversity proven in C=52 ablations (bs=4096 sweet spot)
     profiles = [
-        (5500, 0.30, 1.5, 0.005, 0.20, 0.65, 4096, 1.00, 0.0),
-        (5500, 0.28, 1.5, 0.004, 0.22, 0.65, 4096, 1.15, 0.0),
-        (5500, 0.30, 1.5, 0.005, 0.20, 0.65, 4096, 1.30, 0.0),
-        (6000, 0.32, 1.5, 0.005, 0.25, 0.68, 4096, 1.00, 0.0),
-        (5500, 0.26, 1.5, 0.006, 0.18, 0.65, 4096, 1.20, 0.0),
-        (6000, 0.30, 1.5, 0.004, 0.20, 0.65, 8192, 1.00, 0.0),
-        (6000, 0.30, 1.5, 0.004, 0.20, 0.65, 8192, 1.25, 0.0),
-        (5500, 0.28, 1.5, 0.008, 0.22, 0.65, 4096, 1.00, 0.005),
+        (5000, 0.30, 1.5, 0.005, 0.20, 0.65, 4096, 1.00, 0.0),
+        (5500, 0.30, 1.5, 0.005, 0.22, 0.65, 4096, 1.00, 0.0),
+        (5000, 0.28, 1.5, 0.005, 0.20, 0.65, 4096, 1.12, 0.0),
+        (5500, 0.32, 1.5, 0.004, 0.22, 0.65, 4096, 1.00, 0.0),
+        (5000, 0.30, 1.5, 0.006, 0.18, 0.65, 4096, 1.20, 0.0),
+        (5000, 0.26, 1.5, 0.005, 0.24, 0.68, 4096, 1.00, 0.0),
+        (5500, 0.30, 1.5, 0.005, 0.20, 0.65, 4096, 1.08, 0.0),
+        (5000, 0.28, 1.5, 0.008, 0.20, 0.65, 4096, 1.00, 0.005),
     ]
 
     found = []
@@ -944,7 +944,7 @@ def run_annealed_soft_search(xtr_eff_s, xva_eff_s, D, num_restarts, base_seed, d
 # PHASE A: Fast Multi-Seed Soft-Dictionary Global Search Across All Candidates
 # ===========================================================================
 phase_a_records = []
-phase_a_budget_end = T0 + min(360.0, MAX_WALL_SEC * 0.28)
+phase_a_budget_end = T0 + min(520.0, MAX_WALL_SEC * 0.34)
 print(f"[stage2] === PHASE A: Multi-seed annealed soft-dictionary across {{len(CANDIDATES)}} candidates ===", flush=True)
 
 for idx_c, item in enumerate(CANDIDATES):
@@ -1094,69 +1094,54 @@ for idx_t, tier in enumerate(tier_order):
             state["best_metrics"] = m
             state["best_idx"] = np.asarray(cand_w, dtype=np.int64).copy()
 
-    sub_sweeps = int(item.get("sub_cd_sweeps", 12))
-    full_sweeps = int(item.get("full_cd_sweeps", 10))
-    polish_pairs = int(item.get("polish_pairs", 128))
+    sub_sweeps = int(item.get("sub_cd_sweeps", 8))
+    full_sweeps = int(item.get("full_cd_sweeps", 12))
+    polish_pairs = int(item.get("polish_pairs", F_raw if explicit_pairs is not None else 128))
+    skip_sub_cd = bool(item.get("skip_sub_cd", False))
 
-    # Step B1: Balanced-subset CD + mild SA on top-2 Phase-A basins (3x faster sweeps + lifts EN & ZH together)
-    for b_i, (b_lbl, b_w_list, _) in enumerate(rec["top_basins"]):
-        if b_i > 0 and time.perf_counter() > cand_deadline - 120.0:
+    # Step B1: Optional balanced-subset CD + mild SA (skip when warm-starting directly on full 45.5k)
+    if not skip_sub_cd and sub_sweeps > 0:
+        for b_i, (b_lbl, b_w_list, _) in enumerate(rec["top_basins"][:1]):
+            if time.perf_counter() > cand_deadline - 150.0:
+                break
+            b_w = np.asarray(b_w_list, dtype=np.int64)
+            cd_sub = discrete_coordinate_search(
+                X_train=xtr_eff_s[BALANCED_SUB_IDS], y_train=y_train[BALANCED_SUB_IDS], D=D, init_idx=b_w,
+                X_val=xva_eff_s, y_val=y_val, device="cuda",
+                max_sweeps=sub_sweeps, warmup_ce_sweeps=0, objective="acc_margin",
+                sa_temp_start=0.0018, sa_temp_end=0.0,
+                margin_weight=0.01, max_tile_mb=tile_mb, patience=3,
+                seed=GLOBAL_SEED + idx_t * 503 + b_i * 71,
+            )
+            _consider(f"bal_cd_basin{{b_i}}", cd_sub.best_idx, {{"sweeps": cd_sub.sweeps_completed, "moves": cd_sub.moves_accepted}})
+
+    # Step B2: Alternating Full 45,500-sample Joint 2-Byte Pairwise Polish (ALL F_raw pairs!) + Exact Greedy CD
+    for p_round in range(3):
+        if time.perf_counter() >= cand_deadline - 30.0:
             break
-        b_w = np.asarray(b_w_list, dtype=np.int64)
-        cd_sub = discrete_coordinate_search(
-            X_train=xtr_eff_s[BALANCED_SUB_IDS], y_train=y_train[BALANCED_SUB_IDS], D=D, init_idx=b_w,
-            X_val=xva_eff_s, y_val=y_val, device="cuda",
-            max_sweeps=sub_sweeps if b_i == 0 else max(6, sub_sweeps // 2),
-            warmup_ce_sweeps=1, objective="acc_margin",
-            sa_temp_start=0.0022 if b_i == 0 else 0.0030, sa_temp_end=0.0,
-            margin_weight=0.01, max_tile_mb=tile_mb, patience=3,
-            seed=GLOBAL_SEED + idx_t * 503 + b_i * 71,
-        )
-        _consider(f"bal_cd_basin{{b_i}}", cd_sub.best_idx, {{"sweeps": cd_sub.sweeps_completed, "moves": cd_sub.moves_accepted}})
-
-    # Step B2: Full 45,500-sample exact greedy CD from best basin
-    if time.perf_counter() < cand_deadline - 30.0:
-        cd_full = discrete_coordinate_search(
-            X_train=xtr_eff_s, y_train=y_train, D=D, init_idx=state["best_idx"],
-            X_val=xva_eff_s, y_val=y_val, device="cuda",
-            max_sweeps=full_sweeps, warmup_ce_sweeps=0, objective="acc_margin",
-            sa_temp_start=0.0, sa_temp_end=0.0,
-            margin_weight=0.01, max_tile_mb=tile_mb, patience=2,
-            seed=GLOBAL_SEED + idx_t * 503 + 201,
-        )
-        _consider("full_cd_greedy", cd_full.best_idx, {{"sweeps": cd_full.sweeps_completed, "moves": cd_full.moves_accepted}})
-
-    # Step B3: Joint 2-byte (w1_f, w2_f) pairwise swap polish on full 45,500 samples
-    if time.perf_counter() < cand_deadline - 35.0:
+        pol_pairs_use = explicit_pairs if (explicit_pairs is not None and p_round < 2) else None
         pol = pairwise_swap_polish(
             X_train=xtr_eff_s, y_train=y_train, D=D, init_idx=state["best_idx"],
             X_val=xva_eff_s, y_val=y_val, device="cuda",
-            pairs=explicit_pairs, max_pairs=polish_pairs, top_k_per_feat=16,
+            pairs=pol_pairs_use, max_pairs=polish_pairs, top_k_per_feat=16,
             margin_weight=0.01, max_tile_mb=tile_mb,
-            seed=GLOBAL_SEED + idx_t * 503 + 307,
+            seed=GLOBAL_SEED + idx_t * 503 + 307 + p_round * 29,
         )
-        _consider("full_pair_polish", pol.best_idx, {{"pol_moves": pol.moves_accepted}})
-        if pol.moves_accepted > 0 and time.perf_counter() < cand_deadline - 25.0:
-            cd_clean = discrete_coordinate_search(
-                X_train=xtr_eff_s, y_train=y_train, D=D, init_idx=state["best_idx"],
-                X_val=xva_eff_s, y_val=y_val, device="cuda",
-                max_sweeps=4, warmup_ce_sweeps=0, objective="acc_margin",
-                sa_temp_start=0.0, margin_weight=0.01, max_tile_mb=tile_mb,
-                seed=GLOBAL_SEED + idx_t * 503 + 409,
-            )
-            _consider("full_cd_cleanup", cd_clean.best_idx, {{"sweeps": cd_clean.sweeps_completed, "moves": cd_clean.moves_accepted}})
-
-    # Step B4: If extra budget remains, run a gentle SA escape + greedy re-polish on full data
-    if time.perf_counter() < cand_deadline - 80.0:
-        cd_sa = discrete_coordinate_search(
+        _consider(f"full_pair_polish_r{{p_round}}", pol.best_idx, {{"pol_moves": pol.moves_accepted}})
+        if time.perf_counter() >= cand_deadline - 30.0:
+            break
+        cd_full = discrete_coordinate_search(
             X_train=xtr_eff_s, y_train=y_train, D=D, init_idx=state["best_idx"],
             X_val=xva_eff_s, y_val=y_val, device="cuda",
-            max_sweeps=6, warmup_ce_sweeps=0, objective="acc_margin",
-            sa_temp_start=0.0015, sa_temp_end=0.0,
-            margin_weight=0.01, max_tile_mb=tile_mb, patience=2,
-            seed=GLOBAL_SEED + idx_t * 503 + 521,
+            max_sweeps=full_sweeps if p_round == 0 else max(4, full_sweeps // 2),
+            warmup_ce_sweeps=0, objective="acc_margin",
+            sa_temp_start=0.0 if p_round < 2 else 0.0015, sa_temp_end=0.0,
+            margin_weight=0.01, max_tile_mb=tile_mb, patience=5,
+            seed=GLOBAL_SEED + idx_t * 503 + 201 + p_round * 43,
         )
-        _consider("full_cd_sa_escape", cd_sa.best_idx, {{"sweeps": cd_sa.sweeps_completed, "moves": cd_sa.moves_accepted}})
+        _consider(f"full_cd_r{{p_round}}", cd_full.best_idx, {{"sweeps": cd_full.sweeps_completed, "moves": cd_full.moves_accepted}})
+        if pol.moves_accepted == 0 and cd_full.moves_accepted == 0 and p_round >= 1:
+            break
 
     results.append({{
         "tier": item["tier"],
