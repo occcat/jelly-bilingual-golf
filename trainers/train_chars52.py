@@ -1072,12 +1072,13 @@ for idx_t, tier in enumerate(tier_order):
         f"[PhaseB {{tier:7s}}] {{item['name']}} ({{item['total_bytes']}}B) budget={{cand_deadline - time.perf_counter():.0f}}s",
         flush=True,
     )
-    best_idx = np.asarray(rec["best_idx"], dtype=np.int64)
-    best_metrics = dict(rec["best_metrics"])
-    history = [{{"phase": "phase_a_init", **best_metrics, "t": 0.0}}]
+    state = {{
+        "best_idx": np.asarray(rec["best_idx"], dtype=np.int64),
+        "best_metrics": dict(rec["best_metrics"]),
+    }}
+    history = [{{"phase": "phase_a_init", **state["best_metrics"], "t": 0.0}}]
 
     def _consider(label, cand_w, extra=None):
-        nonlocal best_idx, best_metrics
         m = eval_splits(xtr_raw, xva_raw, cfg, D, cand_w)
         rec_h = {{"phase": label, **m, "t": round(time.perf_counter() - t_b, 1)}}
         if extra:
@@ -1089,9 +1090,9 @@ for idx_t, tier in enumerate(tier_order):
             f"tr={{m['train_acc']*100:5.2f}}% [{{rec_h['t']:.1f}}s]",
             flush=True,
         )
-        if score_tuple(m) > score_tuple(best_metrics):
-            best_metrics = m
-            best_idx = np.asarray(cand_w, dtype=np.int64).copy()
+        if score_tuple(m) > score_tuple(state["best_metrics"]):
+            state["best_metrics"] = m
+            state["best_idx"] = np.asarray(cand_w, dtype=np.int64).copy()
 
     sub_sweeps = int(item.get("sub_cd_sweeps", 12))
     full_sweeps = int(item.get("full_cd_sweeps", 10))
@@ -1116,7 +1117,7 @@ for idx_t, tier in enumerate(tier_order):
     # Step B2: Full 45,500-sample exact greedy CD from best basin
     if time.perf_counter() < cand_deadline - 30.0:
         cd_full = discrete_coordinate_search(
-            X_train=xtr_eff_s, y_train=y_train, D=D, init_idx=best_idx,
+            X_train=xtr_eff_s, y_train=y_train, D=D, init_idx=state["best_idx"],
             X_val=xva_eff_s, y_val=y_val, device="cuda",
             max_sweeps=full_sweeps, warmup_ce_sweeps=0, objective="acc_margin",
             sa_temp_start=0.0, sa_temp_end=0.0,
@@ -1128,7 +1129,7 @@ for idx_t, tier in enumerate(tier_order):
     # Step B3: Joint 2-byte (w1_f, w2_f) pairwise swap polish on full 45,500 samples
     if time.perf_counter() < cand_deadline - 35.0:
         pol = pairwise_swap_polish(
-            X_train=xtr_eff_s, y_train=y_train, D=D, init_idx=best_idx,
+            X_train=xtr_eff_s, y_train=y_train, D=D, init_idx=state["best_idx"],
             X_val=xva_eff_s, y_val=y_val, device="cuda",
             pairs=explicit_pairs, max_pairs=polish_pairs, top_k_per_feat=16,
             margin_weight=0.01, max_tile_mb=tile_mb,
@@ -1137,7 +1138,7 @@ for idx_t, tier in enumerate(tier_order):
         _consider("full_pair_polish", pol.best_idx, {{"pol_moves": pol.moves_accepted}})
         if pol.moves_accepted > 0 and time.perf_counter() < cand_deadline - 25.0:
             cd_clean = discrete_coordinate_search(
-                X_train=xtr_eff_s, y_train=y_train, D=D, init_idx=best_idx,
+                X_train=xtr_eff_s, y_train=y_train, D=D, init_idx=state["best_idx"],
                 X_val=xva_eff_s, y_val=y_val, device="cuda",
                 max_sweeps=4, warmup_ce_sweeps=0, objective="acc_margin",
                 sa_temp_start=0.0, margin_weight=0.01, max_tile_mb=tile_mb,
@@ -1148,7 +1149,7 @@ for idx_t, tier in enumerate(tier_order):
     # Step B4: If extra budget remains, run a gentle SA escape + greedy re-polish on full data
     if time.perf_counter() < cand_deadline - 80.0:
         cd_sa = discrete_coordinate_search(
-            X_train=xtr_eff_s, y_train=y_train, D=D, init_idx=best_idx,
+            X_train=xtr_eff_s, y_train=y_train, D=D, init_idx=state["best_idx"],
             X_val=xva_eff_s, y_val=y_val, device="cuda",
             max_sweeps=6, warmup_ce_sweeps=0, objective="acc_margin",
             sa_temp_start=0.0015, sa_temp_end=0.0,
@@ -1166,8 +1167,8 @@ for idx_t, tier in enumerate(tier_order):
         "weight_bytes": item["weight_bytes"],
         "total_bytes": item["total_bytes"],
         "teacher_summary": rec["teacher_summary"],
-        "best_metrics": best_metrics,
-        "weights_idx": [int(v) for v in best_idx.tolist()],
+        "best_metrics": state["best_metrics"],
+        "weights_idx": [int(v) for v in state["best_idx"].tolist()],
         "history": history,
         "elapsed_sec": round(rec["phase_a_sec"] + (time.perf_counter() - t_b), 2),
     }})
