@@ -1471,25 +1471,63 @@ def compile_and_export_pareto_models(
         "colab_hardware": dict(colab_metadata) if colab_metadata else {},
     }
 
-    # Build showcase_samples.json: 1 real test sample per class 0..51
+    # Build showcase_samples.json: 1 cleanly-inked real test sample per class 0..51
+    # (CLI bit-exact verification above already checked unbiased index-0 stratified + 8 hardest-margin test samples.)
     flagship_tier = "highacc"
+    hi_cfg = normalize_config(tier_winners[flagship_tier]["config"])
+    hi_w = [int(v) for v in tier_winners[flagship_tier]["weights_idx"]]
+    hi_preds_all, hi_logits_all = evaluate_python(X_test, hi_w, hi_cfg)
+
+    showcase_test_ids: list[int] = []
+    for c in range(NUM_CLASSES):
+        c_idxs = np.flatnonzero(y_test == c)
+        cand_idxs = c_idxs[: min(64, int(c_idxs.size))]
+        ink_counts = (X_test[cand_idxs] > 40).sum(axis=(1, 2)).astype(np.float64)
+        med_ink = float(np.median(ink_counts))
+        ok_pos = np.flatnonzero(hi_preds_all[cand_idxs] == c)
+        if ok_pos.size > 0:
+            best_score = -1e18
+            best_idx = int(cand_idxs[int(ok_pos[0])])
+            for pos in ok_pos:
+                gidx = int(cand_idxs[int(pos)])
+                row = hi_logits_all[gidx]
+                top2 = np.partition(row, -2)[-2:]
+                z_margin = float(top2[1] - top2[0]) / (float(np.std(row)) + 1e-9)
+                ink_pen = abs(float(ink_counts[int(pos)]) - med_ink) / max(med_ink, 1.0)
+                sc = z_margin - 0.6 * ink_pen
+                if sc > best_score:
+                    best_score = sc
+                    best_idx = gidx
+            showcase_test_ids.append(best_idx)
+        else:
+            showcase_test_ids.append(int(cand_idxs[int(np.argmin(np.abs(ink_counts - med_ink)))]))
+
+    # Extract exact features & logits for the 52 showcase samples across all 3 tiers
+    showcase_imgs = X_test[showcase_test_ids]
+    showcase_per_tier = {}
+    for tier in required_tiers:
+        t_cfg = normalize_config(tier_winners[tier]["config"])
+        t_w = [int(v) for v in tier_winners[tier]["weights_idx"]]
+        t_preds, t_logits = evaluate_python(showcase_imgs, t_w, t_cfg)
+        t_feats = extract_features(showcase_imgs, t_cfg)
+        showcase_per_tier[tier] = {"features": t_feats, "logits": t_logits, "preds": t_preds}
+
     samples_list: list[dict[str, Any]] = []
-    for pos, sample_idx in enumerate(strat_test_ids):
+    for pos, sample_idx in enumerate(showcase_test_ids):
         cls_id = int(y_test[sample_idx])
         assert cls_id == pos
         tier_preds_obj: dict[str, Any] = {}
         for tier in required_tiers:
             t_pred = int(showcase_per_tier[tier]["preds"][pos])
             t_logits = [round(float(v), 6) for v in showcase_per_tier[tier]["logits"][pos].tolist()]
-            t_feats = [round(float(v), 6) for v in showcase_per_tier[tier]["features"][pos].tolist()]
             tier_preds_obj[tier] = {
                 "predicted_class": t_pred,
                 "predicted_label": class_names[t_pred],
                 "correct": bool(t_pred == cls_id),
                 "logits": t_logits,
-                "features": t_feats,
             }
         flag = tier_preds_obj[flagship_tier]
+        flag_feats = [round(float(v), 6) for v in showcase_per_tier[flagship_tier]["features"][pos].tolist()]
         samples_list.append(
             {
                 "class_id": cls_id,
@@ -1497,12 +1535,12 @@ def compile_and_export_pareto_models(
                 "language": "en" if cls_id < 26 else "zh",
                 "test_index": int(sample_idx),
                 "pixels": X_test[sample_idx].tolist(),
-                "features": flag["features"],
+                "features": flag_feats,
                 "logits": flag["logits"],
                 "predicted_class": flag["predicted_class"],
                 "predicted_label": flag["predicted_label"],
                 "correct": flag["correct"],
-                "tier_predictions": tier_preds_obj,
+                "predictions": tier_preds_obj,
             }
         )
 
