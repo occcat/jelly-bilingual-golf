@@ -422,14 +422,16 @@ def _load_samples_for_task(
         out: list[SampleSpec] = []
         for row in data.get("samples", []):
             cid = int(row["class_id"])
+            if cid < 0 or cid >= len(class_names):
+                continue
             arr = np.asarray(row["pixels"], dtype=np.uint8)
             if arr.shape != (28, 28):
                 continue
             out.append(
                 SampleSpec(
                     class_id=cid,
-                    label=str(row.get("label", class_names[cid])),
-                    language=str(row.get("language", class_languages[cid])),
+                    label=str(row.get("label") or class_names[cid]),
+                    language=str(row.get("language") or class_languages[cid]),
                     pixels=arr,
                     test_index=int(row.get("test_index", -1)),
                 )
