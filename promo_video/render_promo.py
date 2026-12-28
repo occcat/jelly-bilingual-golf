@@ -659,7 +659,9 @@ def load_model_bundle(
     code_bytes = int(entry.get("code_bytes", len(utf8_code) - len(weights_idx)))
     weight_bytes = int(entry.get("weight_bytes", len(weights_idx)))
     total_bytes = int(entry.get("total_bytes", len(utf8_code)))
-    jelly_filename = str(entry.get("jelly_file", f"{task_id}_{tier}.jelly"))
+    jelly_filename = str(
+        entry.get("jelly_file") or entry.get("sbcs_file") or f"{task_id}_{tier}.jelly"
+    )
 
     # Verify exact binary SBCS size on disk when file exists
     sbcs_path = models_dir / jelly_filename
@@ -671,7 +673,17 @@ def load_model_bundle(
             )
 
     test_acc = _normalize_rate(entry.get("test_acc")) or 0.0
-    test_total = int(entry.get("test_total") or metrics.get("dataset", {}).get("splits", {}).get("test", 0))
+    dataset_obj = metrics.get("dataset")
+    fallback_total = 0
+    if isinstance(dataset_obj, Mapping):
+        fallback_total = int(dataset_obj.get("splits", {}).get("test", 0) or 0)
+    elif isinstance(metrics.get("splits"), Mapping):
+        test_split = metrics["splits"].get("test")
+        if isinstance(test_split, Mapping):
+            fallback_total = int(test_split.get("total", 0) or 0)
+        elif isinstance(test_split, int):
+            fallback_total = test_split
+    test_total = int(entry.get("test_total") or fallback_total)
     test_correct = int(entry.get("test_correct") or round(test_acc * test_total))
     test_en_acc = _normalize_rate(entry.get("test_en_acc"))
     test_zh_acc = _normalize_rate(entry.get("test_zh_acc"))
@@ -686,23 +698,16 @@ def load_model_bundle(
             headline_prefix = task_id
 
     if subtitle is None:
+        other_tiers: list[str] = []
+        for k in ("compact", "highacc", "nano"):
+            if k != tier and k in models_map:
+                o = models_map[k]
+                oa = (_normalize_rate(o.get("test_acc")) or 0.0) * 100.0
+                other_tiers.append(f"{o['total_bytes']}B @ {oa:.1f}%")
+        extra = f" · also {' / '.join(other_tiers[:2])}" if other_tiers else ""
         if task_id == "digits25":
-            other_tiers = []
-            for k in ("compact", "highacc", "nano"):
-                if k != tier and k in models_map:
-                    o = models_map[k]
-                    oa = (_normalize_rate(o.get("test_acc")) or 0.0) * 100.0
-                    other_tiers.append(f"{o['total_bytes']}B @ {oa:.1f}%")
-            extra = f" · also {' / '.join(other_tiers[:1])}" if other_tiers else ""
             subtitle = f"25 classes (EN 0–9 + ZH 零–亿){extra}"
         elif task_id == "chars52":
-            other_tiers = []
-            for k in ("compact", "highacc", "nano"):
-                if k != tier and k in models_map:
-                    o = models_map[k]
-                    oa = (_normalize_rate(o.get("test_acc")) or 0.0) * 100.0
-                    other_tiers.append(f"{o['total_bytes']}B @ {oa:.1f}%")
-            extra = f" · also {' / '.join(other_tiers[:1])}" if other_tiers else ""
             subtitle = f"52 classes (EN A–Z + ZH 中–平){extra}"
         else:
             subtitle = f"{len(class_names)} classes · standalone Jelly SBCS"
@@ -770,7 +775,7 @@ def build_default_acts(repo_root: Path = REPO_ROOT) -> list[ActSpec]:
             ActSpec(
                 task_id="chars52",
                 tier=chars_tier,
-                sample_labels=["中", "A", "爱", "G", "国", "R"],
+                sample_labels=["中", "A", "爱", "Z", "和", "M"],
                 num_samples=6,
             ),
         ]
@@ -1997,9 +2002,9 @@ def render_promo_video(
 def export_preview_gif(
     source_mp4: Path | str,
     output_gif: Path | str,
-    width: int = 560,
-    fps: int = 16,
-    max_colors: int = 160,
+    width: int = 500,
+    fps: int = 12,
+    max_colors: int = 128,
 ) -> dict[str, Any]:
     """Convert rendered `.mp4` into a crisp, lean (< 2.5 MB) animated README GIF."""
     ffmpeg_bin = _resolve_ffmpeg()
@@ -2112,8 +2117,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--crf", type=int, default=17, help="H.264 CRF quality (default 17)")
     parser.add_argument("--gif", default=None, help="Optional README preview GIF output path")
-    parser.add_argument("--gif-width", type=int, default=560, help="Preview GIF width (default 560)")
-    parser.add_argument("--gif-fps", type=int, default=16, help="Preview GIF FPS (default 16)")
+    parser.add_argument("--gif-width", type=int, default=500, help="Preview GIF width (default 500)")
+    parser.add_argument("--gif-fps", type=int, default=12, help="Preview GIF FPS (default 12)")
     parser.add_argument("--poster", default=None, help="Optional hero PNG poster frame output path")
     parser.add_argument(
         "--cache-dir",
