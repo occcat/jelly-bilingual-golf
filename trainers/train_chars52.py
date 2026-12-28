@@ -56,10 +56,14 @@ from jelly_engine.features import (
     get_dictionary,
     normalize_config,
 )
+from trainers import colab_runner
 from trainers.colab_runner import DEFAULT_LOCK_DIR, run_colab_job
 
 # Hard-pinned concurrency slot for trainer-chars (slot 1 belongs exclusively to trainer-digits).
 COLAB_SLOT = 2
+# Use `#create=true` so Slot 2 always gets a unique `/drive/<id>` notebook VM,
+# completely isolated from Slot 1's singleton `empty.ipynb` scratchpad session.
+SLOT2_ISOLATED_NOTEBOOK_URL = "https://colab.research.google.com/#create=true"
 NUM_CLASSES = 52
 DEFAULT_CACHE_DIR = Path("/Users/huiliu/tmp/jelly-bilingual-cache")
 DEFAULT_DATASET_PATH = DEFAULT_CACHE_DIR / "bilingual_chars52.npz"
@@ -520,7 +524,7 @@ is_a100 = "A100" in gpu_name.upper() or "H100" in gpu_name.upper()
 is_l4 = "L4" in gpu_name.upper()
 pilot_restarts = 3 if is_a100 else 2
 pilot_cd_sweeps = 12 if is_a100 else (10 if is_l4 else 8)
-tile_mb = 384.0 if is_a100 else (256.0 if is_l4 else 128.0)
+tile_mb = 768.0 if is_a100 else (512.0 if is_l4 else 256.0)
 
 pilot_results = []
 for j, pitem in enumerate(SPECS["discrete_pilots"]):
@@ -735,7 +739,7 @@ gpu_name = torch.cuda.get_device_name(0)
 vram_gb = round(torch.cuda.get_device_properties(0).total_memory / (1024**3), 2)
 is_fast_gpu = any(tag in gpu_name.upper() for tag in ("A100", "H100"))
 is_l4_gpu = "L4" in gpu_name.upper()
-tile_mb = 512.0 if is_fast_gpu else (256.0 if is_l4_gpu else 128.0)
+tile_mb = 768.0 if is_fast_gpu else (512.0 if is_l4_gpu else 256.0)
 print(f"[stage2] GPU={{gpu_name}} VRAM={{vram_gb}}GB fast={{is_fast_gpu}} tile_mb={{tile_mb}} budget={{MAX_WALL_SEC}}s", flush=True)
 
 # STRICT ZERO TEST LEAKAGE: load ONLY train and val arrays!
@@ -1066,6 +1070,7 @@ def _run_colab_slot2(
 ) -> dict[str, Any]:
     """Execute a generated script strictly on Colab GPU Slot 2 with required uploads."""
     fd, tmp_script = tempfile.mkstemp(prefix="chars52_colab_", suffix=".py", dir="/tmp")
+    prev_url = colab_runner.SCRATCHPAD_URL
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(script_text)
@@ -1074,6 +1079,7 @@ def _run_colab_slot2(
             REPO_ROOT / "trainers" / "gpu_search_core.py",
             REPO_ROOT / "jelly_engine" / "features.py",
         ]
+        colab_runner.SCRATCHPAD_URL = SLOT2_ISOLATED_NOTEBOOK_URL
         res = run_colab_job(
             slot=COLAB_SLOT,
             script_path=Path(tmp_script),
@@ -1100,6 +1106,7 @@ def _run_colab_slot2(
             "data": res.data,
         }
     finally:
+        colab_runner.SCRATCHPAD_URL = prev_url
         try:
             os.unlink(tmp_script)
         except OSError:
