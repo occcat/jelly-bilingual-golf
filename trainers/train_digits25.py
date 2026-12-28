@@ -537,7 +537,8 @@ def generate_colab_search_script(
             cuda_ok = torch.cuda.is_available()
             gpu_name = torch.cuda.get_device_name(0) if cuda_ok else "CPU"
             vram_gb = round(torch.cuda.get_device_properties(0).total_memory / (1024 ** 3), 2) if cuda_ok else 0.0
-            log(f"Device={{dev}} gpu={{gpu_name}} vram={{vram_gb}}GB torch={{torch.__version__}} cuda={{torch.version.cuda}}")
+            max_tile_mb = 768.0 if vram_gb >= 18.0 else (384.0 if vram_gb >= 12.0 else 128.0)
+            log(f"Device={{dev}} gpu={{gpu_name}} vram={{vram_gb}}GB max_tile_mb={{max_tile_mb}} torch={{torch.__version__}} cuda={{torch.version.cuda}}")
 
             # STRICT ZERO TEST LEAKAGE: Load ONLY train and validation arrays!
             with np.load("/content/bilingual_digits25.npz", allow_pickle=False) as z:
@@ -587,7 +588,7 @@ def generate_colab_search_script(
                     num_classes=25,
                     device=dev,
                     fit_bias=False,
-                    ce_steps=90,
+                    ce_steps=60,
                 )
                 # Verify continuous teacher on RAW unnormalized X_val
                 va_logits = x_va_raw @ t_res.W
@@ -634,25 +635,36 @@ def generate_colab_search_script(
             probe_cfg = JellyTemplateConfig(C=25, K=5, div=11, channels="4ch", F=100, weight_mode="pow", pair_mode="single")
             p_tr_raw, p_va_raw, p_tr_n, p_va_n = get_feats(probe_cfg)
 
+            # Stratified 10,000-sample subset (400/class) for rapid dictionary & pair-mode screening
+            rng_s1b = np.random.default_rng(SEED + 55)
+            sub_ids = []
+            for cid in range(25):
+                c_idx = np.where(y_train == cid)[0]
+                pick = rng_s1b.choice(c_idx, size=min(400, len(c_idx)), replace=False)
+                sub_ids.append(pick)
+            s1b_idx = np.concatenate(sub_ids)
+            p_tr_sub = p_tr_n[s1b_idx]
+            y_tr_sub = y_train[s1b_idx]
+
             t_bench0 = time.monotonic()
             weight_mode_scores = []
             for wm in ("pow", "mul", "mul_sq", "add_cb"):
                 D_wm = get_dictionary(25, wm)
                 sr = search_jelly_weights(
-                    p_tr_n,
-                    y_train,
+                    p_tr_sub,
+                    y_tr_sub,
                     D_wm,
                     X_val=p_va_n,
                     y_val=y_val,
                     config=SearchConfig(
                         bytes_per_feature=1,
-                        num_restarts=2,
-                        soft_steps=260,
-                        cd_sweeps=10,
+                        num_restarts=1,
+                        soft_steps=200,
+                        cd_sweeps=8,
                         cd_warmup_ce_sweeps=2,
-                        sa_temp_start=0.003,
-                        polish_pairs=24,
-                        polish_top_k=12,
+                        sa_temp_start=0.0,
+                        polish_pairs=0,
+                        max_tile_mb=max_tile_mb,
                         seed=SEED + 101,
                         device=str(dev),
                     ),
@@ -671,12 +683,12 @@ def generate_colab_search_script(
             weight_mode_scores.sort(key=lambda r: (r["val_acc"], r["train_acc"]), reverse=True)
             best_wm = weight_mode_scores[0]["weight_mode"]
             second_wm = weight_mode_scores[1]["weight_mode"]
-            # Estimate GPU sweep speed from Stage 1B (F=100, ~20 sweeps across 2 restarts)
-            ms_per_feat_sweep = ((time.monotonic() - t_bench0) / 4.0) / (2.0 * 10.0 * 100.0) * 1000.0
+            # Estimate full-27k GPU sweep speed from Stage 1B (10k subset scaled x2.7)
+            ms_per_feat_sweep = ((time.monotonic() - t_bench0) / 4.0) / (8.0 * 100.0) * 1000.0 * 2.7
             log(
                 f"Stage 1B weight_mode ranking: "
                 + ", ".join(f"{{r['weight_mode']}}={{r['val_acc']*100:.2f}}%" for r in weight_mode_scores)
-                + f" | est={{ms_per_feat_sweep:.2f}} ms/feat-sweep"
+                + f" | est_27k={{ms_per_feat_sweep:.2f}} ms/feat-sweep"
             )
 
             # Screen 2-byte pair modes ("signed" vs "half" vs "sum") using best_wm
@@ -685,21 +697,21 @@ def generate_colab_search_script(
             for pm in ("signed", "half", "sum"):
                 bpf, alpha = pair_mode_to_budget(pm)
                 sr = search_jelly_weights(
-                    p_tr_n,
-                    y_train,
+                    p_tr_sub,
+                    y_tr_sub,
                     D_best_wm,
                     X_val=p_va_n,
                     y_val=y_val,
                     config=SearchConfig(
                         bytes_per_feature=bpf,
                         pair_alpha=alpha,
-                        num_restarts=2,
-                        soft_steps=260,
-                        cd_sweeps=10,
+                        num_restarts=1,
+                        soft_steps=200,
+                        cd_sweeps=8,
                         cd_warmup_ce_sweeps=2,
-                        sa_temp_start=0.003,
-                        polish_pairs=32,
-                        polish_top_k=12,
+                        sa_temp_start=0.0,
+                        polish_pairs=0,
+                        max_tile_mb=max_tile_mb,
                         seed=SEED + 202,
                         device=str(dev),
                     ),
@@ -724,7 +736,7 @@ def generate_colab_search_script(
             )
 
             # Determine GPU speed tier for adaptive Stage 2 budget
-            fast_gpu = ("A100" in gpu_name.upper()) or ("H100" in gpu_name.upper()) or (ms_per_feat_sweep < 4.5)
+            fast_gpu = ("A100" in gpu_name.upper()) or ("H100" in gpu_name.upper()) or (ms_per_feat_sweep < 6.0)
             log(f"Adaptive compute mode: {{'FAST (A100/H100-class)' if fast_gpu else 'BALANCED (L4/T4-class)'}}")
 
             # =====================================================================
@@ -792,8 +804,8 @@ def generate_colab_search_script(
 
             finalists = {{
                 "nano": pick_tier_finalists("nano", 4 if fast_gpu else 3),
-                "compact": pick_tier_finalists("compact", 4),
-                "highacc": pick_tier_finalists("highacc", 5 if fast_gpu else 4),
+                "compact": pick_tier_finalists("compact", 4 if fast_gpu else 3),
+                "highacc": pick_tier_finalists("highacc", 5 if fast_gpu else 3),
             }}
             for tier, items in finalists.items():
                 log(
@@ -806,7 +818,7 @@ def generate_colab_search_script(
             # =====================================================================
             log("=== Stage 2A: Discrete GPU Tournament ===")
             stage2a_results: dict[str, list[dict]] = {{"nano": [], "compact": [], "highacc": []}}
-            tourn_restarts = 4 if fast_gpu else 3
+            tourn_restarts = 4 if fast_gpu else 2
             tourn_sweeps = 16 if fast_gpu else 12
             tourn_soft_steps = 400 if fast_gpu else 300
 
@@ -822,7 +834,7 @@ def generate_colab_search_script(
                     eff_sweeps = tourn_sweeps
                     if (not fast_gpu) and cfg.num_weight_bytes >= 320:
                         eff_restarts = 2
-                        eff_sweeps = 11
+                        eff_sweeps = 10
 
                     sr = search_jelly_weights(
                         x_tr_n,
@@ -841,8 +853,9 @@ def generate_colab_search_script(
                             cd_warmup_ce_sweeps=2,
                             sa_temp_start=0.004,
                             sa_temp_end=0.0,
-                            polish_pairs=48 if fast_gpu else 32,
+                            polish_pairs=48 if fast_gpu else 24,
                             polish_top_k=16,
+                            max_tile_mb=max_tile_mb,
                             seed=SEED + 1000 + idx_c * 37,
                             device=str(dev),
                         ),
@@ -932,6 +945,7 @@ def generate_colab_search_script(
                             sa_temp_end=0.0,
                             polish_pairs=80 if fast_gpu else 48,
                             polish_top_k=16,
+                            max_tile_mb=max_tile_mb,
                             seed=SEED + seed_offset,
                             device=str(dev),
                         ),
@@ -940,7 +954,7 @@ def generate_colab_search_script(
 
                 # Pass 2: Straight-Through Gumbel-Softmax warm-start + deep CD
                 if elapsed() < SOFT_BUDGET_SEC:
-                    teacher = fit_linear_teacher(x_tr_n, y_train, x_va_n, y_val, num_classes=25, device=dev, ce_steps=90)
+                    teacher = fit_linear_teacher(x_tr_n, y_train, x_va_n, y_val, num_classes=25, device=dev, ce_steps=60)
                     soft_st = optimize_soft_dictionary(
                         x_tr_eff,
                         y_train,
@@ -972,6 +986,7 @@ def generate_colab_search_script(
                         objective="acc_margin",
                         sa_temp_start=0.002,
                         sa_temp_end=0.0,
+                        max_tile_mb=max_tile_mb,
                         seed=SEED + seed_offset + 79,
                     )
                     _consider("st_gumbel_cd", cd_st.best_idx)
@@ -990,6 +1005,7 @@ def generate_colab_search_script(
                         warmup_ce_sweeps=0,
                         objective="acc_margin",
                         sa_temp_start=0.0,
+                        max_tile_mb=max_tile_mb,
                         patience=4,
                         seed=SEED + seed_offset + 131,
                     )
@@ -1006,6 +1022,7 @@ def generate_colab_search_script(
                         pairs=explicit_pairs,
                         max_pairs=112 if fast_gpu else 64,
                         top_k_per_feat=16,
+                        max_tile_mb=max_tile_mb,
                         seed=SEED + seed_offset + 151,
                     )
                     _consider("pairwise_polish", pol.best_idx)
@@ -1023,6 +1040,7 @@ def generate_colab_search_script(
                         objective="acc_margin",
                         sa_temp_start=0.0015,
                         sa_temp_end=0.0,
+                        max_tile_mb=max_tile_mb,
                         patience=4,
                         seed=SEED + seed_offset + 173,
                     )
@@ -1040,6 +1058,7 @@ def generate_colab_search_script(
                         warmup_ce_sweeps=0,
                         objective="acc_margin",
                         sa_temp_start=0.0,
+                        max_tile_mb=max_tile_mb,
                         patience=3,
                         seed=SEED + seed_offset + 199,
                     )
@@ -1396,7 +1415,10 @@ def compile_verify_and_export(
             "en_full_mnist10k_acc": round(en_full_acc, 6),
             "test_correct": int(np.sum(te_preds == y_test)),
             "test_total": int(len(y_test)),
+            "per_class_acc": [r["accuracy"] for r in per_class_table],
             "per_class_test_accuracy": per_class_table,
+            "cli_verified": True,
+            "wall_time_s": champ.get("refinement_sec"),
             "verification": {
                 **inproc_info,
                 **cli_info,
@@ -1472,10 +1494,13 @@ def compile_verify_and_export(
     showcase_path.write_text(json.dumps(showcase_payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     dev_info = colab_payload.get("device", {})
+    gpu_actual_str = (colab_meta or {}).get("gpu_actual", dev_info.get("gpu_name", "unknown"))
+    vram_gb_val = (colab_meta or {}).get("vram_gb", dev_info.get("vram_gb", 0.0))
     metrics_payload = {
         "task": "bilingual_digits25",
         "display_name": "Bilingual-Digits-25 (EN 0-9 + ZH 零-亿)",
         "generated_utc": datetime.now(timezone.utc).isoformat(),
+        "hardware": f"{gpu_actual_str} ({vram_gb_val} GB VRAM, Colab Slot 1)",
         "num_classes": 25,
         "en_classes": 10,
         "zh_classes": 15,
