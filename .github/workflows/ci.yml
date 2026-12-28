@@ -1,0 +1,136 @@
+name: Manual Tiered CI
+
+# Manual-only trigger by policy (see AGENTS.md and docs/testing-strategy.md).
+# Automatic `push` and `pull_request` triggers are intentionally omitted.
+on:
+  workflow_dispatch:
+    inputs:
+      tier:
+        description: "Cost-aware test tier to execute"
+        required: true
+        default: "tier1-fast"
+        type: choice
+        options:
+          - tier1-fast
+          - tier2-jelly-equivalence
+          - tier3-full
+
+permissions:
+  contents: read
+
+concurrency:
+  group: manual-ci-${{ github.ref }}-${{ inputs.tier }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify (${{ inputs.tier }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install test dependencies and jellylanguage
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          python -m pip install pytest numpy pyyaml pillow
+          python -m pip install "git+https://github.com/DennisMitchell/jellylanguage.git"
+
+          if [ "${{ inputs.tier }}" = "tier1-fast" ] || [ "${{ inputs.tier }}" = "tier3-full" ]; then
+            python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
+          fi
+
+          if [ "${{ inputs.tier }}" = "tier3-full" ]; then
+            python -m pip install --index-url https://download.pytorch.org/whl/cpu torchvision
+            python -m pip install datasets huggingface_hub
+          fi
+
+      - name: Repository hygiene and manual-CI policy check
+        run: |
+          set -euo pipefail
+
+          # 1. Confirm critical local/ML/worktree patterns are ignored
+          for probe in .worktree .worktree/probe .worktrees/probe data_raw/sample.bin cache.npz weights.pth weights.pt .colab_locks/slot_1.lock __pycache__/mod.pyc; do
+            git check-ignore -q "$probe" || { echo "ERROR: '$probe' is not ignored by .gitignore"; exit 1; }
+          done
+
+          # 2. Confirm no large binary or worktree artifacts are tracked
+          tracked_bad="$(git ls-files '*.npz' '*.npy' '*.pth' '*.pt' '.worktree/*' '.colab_locks/*' || true)"
+          if [ -n "$tracked_bad" ]; then
+            echo "ERROR: Prohibited artifacts tracked in Git:"
+            echo "$tracked_bad"
+            exit 1
+          fi
+
+          # 3. Validate workflow YAML and enforce workflow_dispatch-only trigger
+          python - <<'PY'
+          import pathlib, yaml
+
+          wf_path = pathlib.Path(".github/workflows/ci.yml")
+          data = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
+          assert isinstance(data, dict), "ci.yml must parse to a YAML mapping"
+          triggers = data.get("on", data.get(True))
+          assert isinstance(triggers, dict), "ci.yml trigger block must be a mapping"
+          trigger_keys = list(triggers.keys())
+          assert trigger_keys == ["workflow_dispatch"], (
+              f"Manual-only CI violated: expected ['workflow_dispatch'], got {trigger_keys}"
+          )
+          tier_opts = triggers["workflow_dispatch"]["inputs"]["tier"]["options"]
+          expected_tiers = ["tier1-fast", "tier2-jelly-equivalence", "tier3-full"]
+          assert tier_opts == expected_tiers, f"Unexpected tier options: {tier_opts}"
+          print("Hygiene and manual-only CI policy checks passed.")
+          PY
+
+      - name: Verify Jelly interpreter availability
+        run: |
+          set -euo pipefail
+          command -v jelly
+          python -c "import jelly; print('jelly package:', jelly.__file__)"
+
+      - name: Run selected pytest tier (${{ inputs.tier }})
+        run: |
+          set -euo pipefail
+          TIER="${{ inputs.tier }}"
+
+          case "$TIER" in
+            tier1-fast)
+              echo "=== Running Tier 1: Fast Unit & Schema Tests ==="
+              tier1_files=()
+              for f in tests/test_*.py; do
+                [ -e "$f" ] || continue
+                case "$(basename "$f")" in
+                  test_jelly_equivalence.py|test_datasets.py) continue ;;
+                  *) tier1_files+=("$f") ;;
+                esac
+              done
+              if [ "${#tier1_files[@]}" -eq 0 ]; then
+                echo "No Tier 1 pytest modules present yet; repository hygiene checks already passed."
+              else
+                pytest -v "${tier1_files[@]}"
+              fi
+              ;;
+            tier2-jelly-equivalence)
+              echo "=== Running Tier 2: Bit-Exact Python vs Jelly SBCS Equivalence ==="
+              if [ ! -f tests/test_jelly_equivalence.py ]; then
+                echo "ERROR: tests/test_jelly_equivalence.py not found."
+                exit 1
+              fi
+              pytest -v tests/test_jelly_equivalence.py
+              ;;
+            tier3-full)
+              echo "=== Running Tier 3: Full Test & Benchmark Suite ==="
+              pytest -v tests/
+              ;;
+            *)
+              echo "ERROR: Unknown tier '$TIER'"
+              exit 1
+              ;;
+          esac
