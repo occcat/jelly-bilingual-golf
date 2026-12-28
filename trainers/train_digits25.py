@@ -134,7 +134,9 @@ def build_stage1_feature_grid() -> list[dict[str, Any]]:
         _add(f"nano_3ch_K6_d{div}_F108", ["nano"], K=6, div=div, channels="3ch", F=108)
         _add(f"nano_4ch_K5_d{div}_F100", ["nano"], K=5, div=div, channels="4ch", F=100)
     _add("nano_3ch_K5_d10_F64", ["nano"], K=5, div=10, channels="3ch", F=64)
+    _add("nano_4ch_K5_d9_F100_bias", ["nano"], K=5, div=9, channels="4ch", F=100, bias=True)
     _add("nano_4ch_K5_d10_F100_bias", ["nano"], K=5, div=10, channels="4ch", F=100, bias=True)
+    _add("nano_4ch_K6_d9_F108", ["nano"], K=6, div=9, channels="4ch", F=108)
     _add("nano_4ch_K6_d10_F104", ["nano"], K=6, div=10, channels="4ch", F=104)
     _add("nano_4ch_K6_d11_F104", ["nano"], K=6, div=11, channels="4ch", F=104)
     _add("nano_4ch_K6_d10_F108", ["nano"], K=6, div=10, channels="4ch", F=108)
@@ -214,6 +216,28 @@ def build_stage1_feature_grid() -> list[dict[str, Any]]:
         F=None,
         pair_mode="signed",
         family="pair2b",
+    )
+    _add(
+        "cmp_4ch_K6_d9_elm192_relu",
+        ["compact"],
+        K=6,
+        div=9,
+        channels="4ch",
+        F=144,
+        elm_hidden=192,
+        elm_mode="relu",
+        family="elm_relu",
+    )
+    _add(
+        "cmp_4ch_K6_d10_elm192_relu",
+        ["compact"],
+        K=6,
+        div=10,
+        channels="4ch",
+        F=144,
+        elm_hidden=192,
+        elm_mode="relu",
+        family="elm_relu",
     )
     _add(
         "cmp_4ch_K6_d11_elm192_relu",
@@ -309,6 +333,17 @@ def build_stage1_feature_grid() -> list[dict[str, Any]]:
         family="pair2b",
     )
     _add(
+        "hi_4ch_K6_d10_elm256_skip",
+        ["highacc"],
+        K=6,
+        div=10,
+        channels="4ch",
+        F=144,
+        elm_hidden=256,
+        elm_mode="skip",
+        family="elm_skip",
+    )
+    _add(
         "hi_4ch_K6_d11_elm256_skip",
         ["highacc"],
         K=6,
@@ -361,6 +396,39 @@ def build_stage1_feature_grid() -> list[dict[str, Any]]:
         channels="4ch",
         F=196,
         elm_hidden=256,
+        elm_mode="relu",
+        family="elm_relu",
+    )
+    _add(
+        "hi_4ch_K6_d10_elm412_relu",
+        ["highacc"],
+        K=6,
+        div=10,
+        channels="4ch",
+        F=144,
+        elm_hidden=412,
+        elm_mode="relu",
+        family="elm_relu",
+    )
+    _add(
+        "hi_4ch_K7_d9_elm412_relu",
+        ["highacc"],
+        K=7,
+        div=9,
+        channels="4ch",
+        F=196,
+        elm_hidden=412,
+        elm_mode="relu",
+        family="elm_relu",
+    )
+    _add(
+        "hi_4ch_K7_d10_elm408_relu",
+        ["highacc"],
+        K=7,
+        div=10,
+        channels="4ch",
+        F=196,
+        elm_hidden=408,
         elm_mode="relu",
         family="elm_relu",
     )
@@ -804,8 +872,8 @@ def generate_colab_search_script(
 
             finalists = {{
                 "nano": pick_tier_finalists("nano", 4 if fast_gpu else 3),
-                "compact": pick_tier_finalists("compact", 4 if fast_gpu else 3),
-                "highacc": pick_tier_finalists("highacc", 5 if fast_gpu else 3),
+                "compact": pick_tier_finalists("compact", 4),
+                "highacc": pick_tier_finalists("highacc", 5 if fast_gpu else 4),
             }}
             for tier, items in finalists.items():
                 log(
