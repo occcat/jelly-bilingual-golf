@@ -1,0 +1,587 @@
+{
+  "dataset": "bilingual_chars52",
+  "version": "1.0.0",
+  "created_utc": "2026-12-28T15:31:59.977969+00:00",
+  "seed": 20260402,
+  "num_classes": 52,
+  "en_classes": 26,
+  "zh_classes": 26,
+  "class_names": [
+    "A",
+    "B",
+    "C",
+    "D",
+    "E",
+    "F",
+    "G",
+    "H",
+    "I",
+    "J",
+    "K",
+    "L",
+    "M",
+    "N",
+    "O",
+    "P",
+    "Q",
+    "R",
+    "S",
+    "T",
+    "U",
+    "V",
+    "W",
+    "X",
+    "Y",
+    "Z",
+    "中",
+    "文",
+    "人",
+    "大",
+    "天",
+    "日",
+    "月",
+    "山",
+    "水",
+    "火",
+    "木",
+    "金",
+    "土",
+    "心",
+    "手",
+    "口",
+    "目",
+    "田",
+    "力",
+    "学",
+    "生",
+    "国",
+    "家",
+    "爱",
+    "和",
+    "平"
+  ],
+  "image_shape": [
+    28,
+    28
+  ],
+  "dtype": "uint8",
+  "polarity": "white_on_black",
+  "normalization": {
+    "en": "EMNIST Letters transposed (.T) -> 28x28 (22x22 aspect-preserving inner box, COM-centered at 14.0)",
+    "zh": "CASIA-HWDB 1.0+1.1 inverted dark-on-white -> 28x28 (22x22 aspect-preserving inner box, COM-centered at 14.0, contrast p92, gamma 0.80)"
+  },
+  "sources": {
+    "en": "EMNIST Letters (NIST Special Database 19 via HF Royc30ne/emnist-letters)",
+    "zh": "CASIA-HWDB 1.0 + 1.1 Offline Chinese Handwriting Database (720 writers via HF OrkaZeta/HWDB1)"
+  },
+  "splits": {
+    "train": {
+      "total": 45500,
+      "en": 31200,
+      "zh": 14300
+    },
+    "val": {
+      "total": 5590,
+      "en": 3900,
+      "zh": 1690
+    },
+    "test": {
+      "total": 8190,
+      "en": 6500,
+      "zh": 1690
+    },
+    "en_full_test": {
+      "total": 20800
+    }
+  },
+  "zh_writer_disjoint_split": {
+    "train_writers": 576,
+    "val_writers": 72,
+    "test_writers": 72,
+    "raw_extracted_samples": 18625
+  },
+  "pixel_stats": {
+    "en_train_mean": 38.292,
+    "zh_train_mean": 32.357,
+    "en_train_nonzero_mean": 138.52,
+    "zh_train_nonzero_mean": 122.79,
+    "border_mean": 0.0
+  },
+  "artifacts": {
+    "npz_filename": "bilingual_chars52.npz",
+    "npz_bytes": 21141220,
+    "npz_sha256": "36b52c28594e03866030267423dcc9791090c85753a659e5fa610cac95af461f",
+    "preview_filename": "preview_chars52.png",
+    "preview_sha256": "61921899f306f4412675742daa540eff4327bfc0dcd80a9718b25eff8dc1c37f"
+  },
+  "per_class": [
+    {
+      "class_id": 0,
+      "label": "A",
+      "language": "en",
+      "source": "EMNIST Letters (.T transposed)",
+      "train": 1200,
+      "val": 150,
+      "test": 250
+    },
+    {
+      "class_id": 1,
+      "label": "B",
+      "language": "en",
+      "source": "EMNIST Letters (.T transposed)",
+      "train": 1200,
+      "val": 150,
+      "test": 250
+    },
+    {
+      "class_id": 2,
+      "label": "C",
+      "language": "en",
+      "source": "EMNIST Letters (.T transposed)",
+      "train": 1200,
+      "val": 150,
+      "test": 250
+    },
+    {
+      "class_id": 3,
+      "label": "D",
+      "language": "en",
+      "source": "EMNIST Letters (.T transposed)",
+      "train": 1200,
+      "val": 150,
+      "test": 250
+    },
+    {
+      "class_id": 4,
+      "label": "E",
+      "language": "en",
+      "source": "EMNIST Letters (.T transposed)",
+      "train": 1200,
+      "val": 150,
+      "test": 250
+    },
+    {
+      "class_id": 5,
+      "label": "F",
+      "language": "en",
+      "source": "EMNIST Letters (.T transposed)",
+      "train": 1200,
+      "val": 150,
+      "test": 250
+    },
+    {
+      "class_id": 6,
+      "label": "G",
+      "language": "en",
+      "source": "EMNIST Letters (.T transposed)",
+      "train": 1200,
+      "val": 150,
+      "test": 250
+    },
+    {
+      "class_id": 7,
+      "label": "H",
+      "language": "en",
+      "source": "EMNIST Letters (.T transposed)",
+      "train": 1200,
+      "val": 150,
+      "test": 250
+    },
+    {
+      "class_id": 8,
+      "label": "I",
+      "language": "en",
+      "source": "EMNIST Letters (.T transposed)",
+      "train": 1200,
+      "val": 150,
+      "test": 250
+    },
+    {
+      "class_id": 9,
+      "label": "J",
+      "language": "en",
+      "source": "EMNIST Letters (.T transposed)",
+      "train": 1200,
+      "val": 150,
+      "test": 250
+    },
+    {
+      "class_id": 10,
+      "label": "K",
+      "language": "en",
+      "source": "EMNIST Letters (.T transposed)",
+      "train": 1200,
+      "val": 150,
+      "test": 250
+    },
+    {
+      "class_id": 11,
+      "label": "L",
+      "language": "en",
+      "source": "EMNIST Letters (.T transposed)",
+      "train": 1200,
+      "val": 150,
+      "test": 250
+    },
+    {
+      "class_id": 12,
+      "label": "M",
+      "language": "en",
+      "source": "EMNIST Letters (.T transposed)",
+      "train": 1200,
+      "val": 150,
+      "test": 250
+    },
+    {
+      "class_id": 13,
+      "label": "N",
+      "language": "en",
+      "source": "EMNIST Letters (.T transposed)",
+      "train": 1200,
+      "val": 150,
+      "test": 250
+    },
+    {
+      "class_id": 14,
+      "label": "O",
+      "language": "en",
+      "source": "EMNIST Letters (.T transposed)",
+      "train": 1200,
+      "val": 150,
+      "test": 250
+    },
+    {
+      "class_id": 15,
+      "label": "P",
+      "language": "en",
+      "source": "EMNIST Letters (.T transposed)",
+      "train": 1200,
+      "val": 150,
+      "test": 250
+    },
+    {
+      "class_id": 16,
+      "label": "Q",
+      "language": "en",
+      "source": "EMNIST Letters (.T transposed)",
+      "train": 1200,
+      "val": 150,
+      "test": 250
+    },
+    {
+      "class_id": 17,
+      "label": "R",
+      "language": "en",
+      "source": "EMNIST Letters (.T transposed)",
+      "train": 1200,
+      "val": 150,
+      "test": 250
+    },
+    {
+      "class_id": 18,
+      "label": "S",
+      "language": "en",
+      "source": "EMNIST Letters (.T transposed)",
+      "train": 1200,
+      "val": 150,
+      "test": 250
+    },
+    {
+      "class_id": 19,
+      "label": "T",
+      "language": "en",
+      "source": "EMNIST Letters (.T transposed)",
+      "train": 1200,
+      "val": 150,
+      "test": 250
+    },
+    {
+      "class_id": 20,
+      "label": "U",
+      "language": "en",
+      "source": "EMNIST Letters (.T transposed)",
+      "train": 1200,
+      "val": 150,
+      "test": 250
+    },
+    {
+      "class_id": 21,
+      "label": "V",
+      "language": "en",
+      "source": "EMNIST Letters (.T transposed)",
+      "train": 1200,
+      "val": 150,
+      "test": 250
+    },
+    {
+      "class_id": 22,
+      "label": "W",
+      "language": "en",
+      "source": "EMNIST Letters (.T transposed)",
+      "train": 1200,
+      "val": 150,
+      "test": 250
+    },
+    {
+      "class_id": 23,
+      "label": "X",
+      "language": "en",
+      "source": "EMNIST Letters (.T transposed)",
+      "train": 1200,
+      "val": 150,
+      "test": 250
+    },
+    {
+      "class_id": 24,
+      "label": "Y",
+      "language": "en",
+      "source": "EMNIST Letters (.T transposed)",
+      "train": 1200,
+      "val": 150,
+      "test": 250
+    },
+    {
+      "class_id": 25,
+      "label": "Z",
+      "language": "en",
+      "source": "EMNIST Letters (.T transposed)",
+      "train": 1200,
+      "val": 150,
+      "test": 250
+    },
+    {
+      "class_id": 26,
+      "label": "中",
+      "language": "zh",
+      "source": "CASIA-HWDB 1.0+1.1 offline (OrkaZeta/HWDB1)",
+      "train": 550,
+      "val": 65,
+      "test": 65
+    },
+    {
+      "class_id": 27,
+      "label": "文",
+      "language": "zh",
+      "source": "CASIA-HWDB 1.0+1.1 offline (OrkaZeta/HWDB1)",
+      "train": 550,
+      "val": 65,
+      "test": 65
+    },
+    {
+      "class_id": 28,
+      "label": "人",
+      "language": "zh",
+      "source": "CASIA-HWDB 1.0+1.1 offline (OrkaZeta/HWDB1)",
+      "train": 550,
+      "val": 65,
+      "test": 65
+    },
+    {
+      "class_id": 29,
+      "label": "大",
+      "language": "zh",
+      "source": "CASIA-HWDB 1.0+1.1 offline (OrkaZeta/HWDB1)",
+      "train": 550,
+      "val": 65,
+      "test": 65
+    },
+    {
+      "class_id": 30,
+      "label": "天",
+      "language": "zh",
+      "source": "CASIA-HWDB 1.0+1.1 offline (OrkaZeta/HWDB1)",
+      "train": 550,
+      "val": 65,
+      "test": 65
+    },
+    {
+      "class_id": 31,
+      "label": "日",
+      "language": "zh",
+      "source": "CASIA-HWDB 1.0+1.1 offline (OrkaZeta/HWDB1)",
+      "train": 550,
+      "val": 65,
+      "test": 65
+    },
+    {
+      "class_id": 32,
+      "label": "月",
+      "language": "zh",
+      "source": "CASIA-HWDB 1.0+1.1 offline (OrkaZeta/HWDB1)",
+      "train": 550,
+      "val": 65,
+      "test": 65
+    },
+    {
+      "class_id": 33,
+      "label": "山",
+      "language": "zh",
+      "source": "CASIA-HWDB 1.0+1.1 offline (OrkaZeta/HWDB1)",
+      "train": 550,
+      "val": 65,
+      "test": 65
+    },
+    {
+      "class_id": 34,
+      "label": "水",
+      "language": "zh",
+      "source": "CASIA-HWDB 1.0+1.1 offline (OrkaZeta/HWDB1)",
+      "train": 550,
+      "val": 65,
+      "test": 65
+    },
+    {
+      "class_id": 35,
+      "label": "火",
+      "language": "zh",
+      "source": "CASIA-HWDB 1.0+1.1 offline (OrkaZeta/HWDB1)",
+      "train": 550,
+      "val": 65,
+      "test": 65
+    },
+    {
+      "class_id": 36,
+      "label": "木",
+      "language": "zh",
+      "source": "CASIA-HWDB 1.0+1.1 offline (OrkaZeta/HWDB1)",
+      "train": 550,
+      "val": 65,
+      "test": 65
+    },
+    {
+      "class_id": 37,
+      "label": "金",
+      "language": "zh",
+      "source": "CASIA-HWDB 1.0+1.1 offline (OrkaZeta/HWDB1)",
+      "train": 550,
+      "val": 65,
+      "test": 65
+    },
+    {
+      "class_id": 38,
+      "label": "土",
+      "language": "zh",
+      "source": "CASIA-HWDB 1.0+1.1 offline (OrkaZeta/HWDB1)",
+      "train": 550,
+      "val": 65,
+      "test": 65
+    },
+    {
+      "class_id": 39,
+      "label": "心",
+      "language": "zh",
+      "source": "CASIA-HWDB 1.0+1.1 offline (OrkaZeta/HWDB1)",
+      "train": 550,
+      "val": 65,
+      "test": 65
+    },
+    {
+      "class_id": 40,
+      "label": "手",
+      "language": "zh",
+      "source": "CASIA-HWDB 1.0+1.1 offline (OrkaZeta/HWDB1)",
+      "train": 550,
+      "val": 65,
+      "test": 65
+    },
+    {
+      "class_id": 41,
+      "label": "口",
+      "language": "zh",
+      "source": "CASIA-HWDB 1.0+1.1 offline (OrkaZeta/HWDB1)",
+      "train": 550,
+      "val": 65,
+      "test": 65
+    },
+    {
+      "class_id": 42,
+      "label": "目",
+      "language": "zh",
+      "source": "CASIA-HWDB 1.0+1.1 offline (OrkaZeta/HWDB1)",
+      "train": 550,
+      "val": 65,
+      "test": 65
+    },
+    {
+      "class_id": 43,
+      "label": "田",
+      "language": "zh",
+      "source": "CASIA-HWDB 1.0+1.1 offline (OrkaZeta/HWDB1)",
+      "train": 550,
+      "val": 65,
+      "test": 65
+    },
+    {
+      "class_id": 44,
+      "label": "力",
+      "language": "zh",
+      "source": "CASIA-HWDB 1.0+1.1 offline (OrkaZeta/HWDB1)",
+      "train": 550,
+      "val": 65,
+      "test": 65
+    },
+    {
+      "class_id": 45,
+      "label": "学",
+      "language": "zh",
+      "source": "CASIA-HWDB 1.0+1.1 offline (OrkaZeta/HWDB1)",
+      "train": 550,
+      "val": 65,
+      "test": 65
+    },
+    {
+      "class_id": 46,
+      "label": "生",
+      "language": "zh",
+      "source": "CASIA-HWDB 1.0+1.1 offline (OrkaZeta/HWDB1)",
+      "train": 550,
+      "val": 65,
+      "test": 65
+    },
+    {
+      "class_id": 47,
+      "label": "国",
+      "language": "zh",
+      "source": "CASIA-HWDB 1.0+1.1 offline (OrkaZeta/HWDB1)",
+      "train": 550,
+      "val": 65,
+      "test": 65
+    },
+    {
+      "class_id": 48,
+      "label": "家",
+      "language": "zh",
+      "source": "CASIA-HWDB 1.0+1.1 offline (OrkaZeta/HWDB1)",
+      "train": 550,
+      "val": 65,
+      "test": 65
+    },
+    {
+      "class_id": 49,
+      "label": "爱",
+      "language": "zh",
+      "source": "CASIA-HWDB 1.0+1.1 offline (OrkaZeta/HWDB1)",
+      "train": 550,
+      "val": 65,
+      "test": 65
+    },
+    {
+      "class_id": 50,
+      "label": "和",
+      "language": "zh",
+      "source": "CASIA-HWDB 1.0+1.1 offline (OrkaZeta/HWDB1)",
+      "train": 550,
+      "val": 65,
+      "test": 65
+    },
+    {
+      "class_id": 51,
+      "label": "平",
+      "language": "zh",
+      "source": "CASIA-HWDB 1.0+1.1 offline (OrkaZeta/HWDB1)",
+      "train": 550,
+      "val": 65,
+      "test": 65
+    }
+  ]
+}
