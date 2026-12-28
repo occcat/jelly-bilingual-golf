@@ -1,0 +1,281 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Ultra-Compact Bilingual Jelly Classifier Showcase</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div class="page-shell">
+      <!-- Top Control Bar -->
+      <header class="top-bar">
+        <div class="brand-group">
+          <div class="brand-mark" aria-hidden="true">J</div>
+          <div class="brand-text">
+            <div class="brand-title" data-i18n="brand_title">Jelly Bilingual Golf</div>
+            <div class="brand-sub" data-i18n="brand_sub">
+              Sub-1KB Standalone Neural Classifiers in Jelly SBCS
+            </div>
+          </div>
+        </div>
+
+        <div class="top-controls">
+          <span id="engine-pill" class="meta-pill meta-pill--live">
+            <span class="dot dot--live"></span>
+            <span data-i18n="engine_pill">JS BigInt · 60fps</span>
+          </span>
+          <button id="btn-rescan" class="btn btn--ghost btn--sm" type="button">
+            <span data-i18n="btn_rescan">Rescan Models</span>
+          </button>
+          <div class="lang-toggle" role="group" aria-label="Language switch">
+            <button
+              id="lang-en"
+              class="lang-btn is-active"
+              type="button"
+              data-lang="en"
+              aria-pressed="true"
+            >
+              English
+            </button>
+            <button
+              id="lang-zh"
+              class="lang-btn"
+              type="button"
+              data-lang="zh"
+              aria-pressed="false"
+            >
+              中文
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <!-- Task & Pareto Tier Switcher -->
+      <section class="switcher-panel" aria-label="Task and Pareto tier selector">
+        <div id="task-tabs" class="task-tabs" role="tablist"></div>
+        <div id="tier-bar" class="tier-bar"></div>
+      </section>
+
+      <!-- Pending Model Notice (shown gracefully when a task has no metrics.json yet) -->
+      <div id="pending-banner" class="pending-banner" hidden>
+        <div class="pending-banner__body">
+          <span class="dot dot--pending"></span>
+          <span id="pending-banner-text"></span>
+        </div>
+        <button id="btn-pending-rescan" class="btn btn--outline btn--sm" type="button">
+          <span data-i18n="btn_rescan">Rescan Models</span>
+        </button>
+      </div>
+
+      <!-- Main Editorial Showcase Card (MNIST-96.jelly Inspired) -->
+      <main class="showcase-card">
+        <!-- Card Header -->
+        <div class="card-header">
+          <div class="headline-block">
+            <h1 id="hero-headline" class="hero-headline">
+              <span id="headline-prefix">MNIST</span>
+              <span id="headline-connector" class="headline-connector">in</span>
+              <span id="headline-bytes" class="headline-bytes">96 bytes</span>
+            </h1>
+            <p id="hero-subtitle" class="hero-subtitle">
+              10 handwritten Arabic digits (0–9) in 96 raw Jelly SBCS bytes
+            </p>
+          </div>
+
+          <div class="accuracy-block">
+            <div id="hero-accuracy" class="hero-accuracy">95.13%</div>
+            <div id="hero-accuracy-label" class="hero-accuracy-label" data-i18n="test_accuracy">
+              test accuracy
+            </div>
+            <div id="hero-split-badges" class="split-badges"></div>
+          </div>
+        </div>
+
+        <hr class="hairline" />
+
+        <!-- 3-Column Inference Flow: 28x28 pixels -> Features -> Prediction -->
+        <section class="pipeline-grid" aria-label="Live inference pipeline">
+          <!-- Column 1: 28x28 Interactive Brush Canvas -->
+          <div class="pipeline-stage stage-input">
+            <div class="canvas-frame">
+              <canvas
+                id="draw-canvas"
+                width="280"
+                height="280"
+                aria-label="28 by 28 interactive drawing canvas"
+              ></canvas>
+              <div id="canvas-empty-hint" class="canvas-empty-hint" hidden>
+                <span data-i18n="canvas_hint">Draw here or pick a sample below</span>
+              </div>
+            </div>
+            <div class="stage-caption">
+              <span data-i18n="stage_pixels">28 × 28 pixels</span>
+              <span id="brush-hint" class="stage-subcaption" data-i18n="draw_hint">
+                draw · right-click erase
+              </span>
+            </div>
+          </div>
+
+          <div class="pipeline-arrow" aria-hidden="true">→</div>
+
+          <!-- Column 2: Feature Heatmap Grid -->
+          <div class="pipeline-stage stage-features">
+            <div class="feature-frame">
+              <div id="feature-grid" class="feature-grid" role="img" aria-label="Extracted features heatmap"></div>
+            </div>
+            <div class="stage-caption">
+              <span id="feature-count-label">54 features</span>
+              <span id="feature-arch-hint" class="stage-subcaption">3ch · K=5 · sin(w^c)</span>
+            </div>
+          </div>
+
+          <div class="pipeline-arrow" aria-hidden="true">→</div>
+
+          <!-- Column 3: Prediction (Live Bars <-> Giant Cobalt Glyph) -->
+          <div class="pipeline-stage stage-prediction">
+            <div id="prediction-frame" class="prediction-frame">
+              <!-- Live probability bar chart -->
+              <div id="bars-view" class="bars-view" hidden>
+                <div id="prob-bars" class="prob-bars"></div>
+              </div>
+
+              <!-- Giant cobalt blue prediction glyph -->
+              <div id="glyph-view" class="glyph-view">
+                <div id="giant-glyph" class="giant-glyph">0</div>
+                <div id="glyph-meta" class="glyph-meta">
+                  <span id="glyph-lang-badge" class="lang-chip">EN</span>
+                  <span id="glyph-conf" class="glyph-conf">74.2%</span>
+                  <span id="glyph-latency" class="glyph-latency">0.15 ms</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="stage-caption stage-caption--pred">
+              <span data-i18n="stage_prediction">Prediction</span>
+              <div class="view-pills" role="group" aria-label="Prediction display mode">
+                <button id="mode-auto" class="view-pill is-active" type="button" data-mode="auto">
+                  <span data-i18n="view_auto">Auto</span>
+                </button>
+                <button id="mode-glyph" class="view-pill" type="button" data-mode="glyph">
+                  <span data-i18n="view_glyph">Glyph</span>
+                </button>
+                <button id="mode-bars" class="view-pill" type="button" data-mode="bars">
+                  <span data-i18n="view_bars">Bars</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Canvas Action Toolbar + Top-K Ribbon + CLI Verification -->
+        <section class="action-ribbon">
+          <div class="canvas-actions">
+            <button id="btn-animate" class="btn btn--primary btn--sm" type="button">
+              <span class="btn-icon" aria-hidden="true">▶</span>
+              <span data-i18n="btn_animate">Animate Sample</span>
+            </button>
+            <button id="btn-center" class="btn btn--outline btn--sm" type="button">
+              <span data-i18n="btn_center">Auto-Center (MNIST COM)</span>
+            </button>
+            <button id="btn-clear" class="btn btn--ghost btn--sm" type="button">
+              <span data-i18n="btn_clear">Clear</span>
+            </button>
+            <button id="btn-verify-cli" class="btn btn--verify btn--sm" type="button">
+              <span data-i18n="btn_verify_cli">Verify in Real Jelly CLI</span>
+            </button>
+            <span id="cli-badge" class="cli-badge" hidden></span>
+          </div>
+
+          <div id="topk-strip" class="topk-strip" aria-label="Top predicted classes"></div>
+        </section>
+
+        <hr class="hairline" />
+
+        <!-- Syntax-Highlighted Jelly SBCS Byte Inspector -->
+        <section class="jelly-inspector" aria-label="Jelly SBCS source inspector">
+          <div class="inspector-header">
+            <div class="inspector-file-group">
+              <span id="jelly-filename" class="jelly-filename">MNIST-96.jelly</span>
+              <div id="arch-tags" class="arch-tags"></div>
+            </div>
+            <div class="inspector-right-group">
+              <div id="byte-breakdown" class="byte-breakdown">
+                <span class="bb-code">42 code bytes</span>
+                <span class="bb-plus">+</span>
+                <span class="bb-weight">54 weight bytes</span>
+              </div>
+              <div class="inspector-actions">
+                <button id="btn-copy-code" class="btn btn--ghost btn--xs" type="button">
+                  <span data-i18n="btn_copy">Copy UTF-8</span>
+                </button>
+                <a id="btn-download-jelly" class="btn btn--ghost btn--xs" href="#" download>
+                  <span data-i18n="btn_download">Download .jelly</span>
+                </a>
+              </div>
+            </div>
+          </div>
+
+          <div class="inspector-legend">
+            <span class="legend-item">
+              <span class="legend-swatch swatch-grad"></span>
+              <span data-i18n="legend_grad">Gradient & Structure</span>
+            </span>
+            <span class="legend-item">
+              <span class="legend-swatch swatch-chain"></span>
+              <span data-i18n="legend_chain">Chains & Delimiters</span>
+            </span>
+            <span class="legend-item">
+              <span class="legend-swatch swatch-proj"></span>
+              <span data-i18n="legend_proj">Sine Basis & Codebook</span>
+            </span>
+            <span class="legend-item">
+              <span class="legend-swatch swatch-weight"></span>
+              <span data-i18n="legend_weight">Learned Weight Bytes (0..249)</span>
+            </span>
+            <span class="legend-tip" data-i18n="legend_tip">
+              Hover any byte for hex, atom semantics, or class weights
+            </span>
+          </div>
+
+          <div id="jelly-code-grid" class="jelly-code-grid" aria-label="Jelly SBCS program bytes"></div>
+
+          <!-- Collapsible Dissection -->
+          <details id="dissection-box" class="dissection-box">
+            <summary class="dissection-summary" data-i18n="dissection_title">
+              Chain-by-chain mathematical breakdown
+            </summary>
+            <div id="dissection-list" class="dissection-list"></div>
+          </details>
+        </section>
+
+        <hr class="hairline" />
+
+        <!-- Bottom Score Summary & Real Handwritten Sample Selector Strip -->
+        <footer class="card-footer">
+          <div class="footer-top">
+            <div id="score-summary" class="score-summary">9,513 / 10,000 correct</div>
+            <div id="sample-filters" class="sample-filters" hidden>
+              <button class="filter-pill is-active" type="button" data-filter="all">
+                <span data-i18n="filter_all">All</span>
+              </button>
+              <button class="filter-pill" type="button" data-filter="en">
+                <span data-i18n="filter_en">English</span>
+              </button>
+              <button class="filter-pill" type="button" data-filter="zh">
+                <span data-i18n="filter_zh">中文</span>
+              </button>
+            </div>
+          </div>
+          <div id="sample-strip" class="sample-strip" aria-label="Handwritten test samples"></div>
+        </footer>
+      </main>
+    </div>
+
+    <!-- Floating Smart Tooltip for Jelly Bytes & Feature Cells -->
+    <div id="hover-tooltip" class="hover-tooltip" role="tooltip" hidden></div>
+
+    <script src="/jelly_sim.js"></script>
+    <script src="/app.js"></script>
+  </body>
+</html>
