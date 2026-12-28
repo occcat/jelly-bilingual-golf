@@ -613,34 +613,58 @@ print("===COLAB_JSON_END===")
 
 
 def default_stage2_pareto_specs() -> list[dict[str, Any]]:
-    """Default curated Stage-2 deep optimization candidates covering all 3 Pareto tiers."""
+    """Curated Stage-2 Pareto candidates grounded in Stage-1 L4 screening & MPS ablations."""
     candidates = [
-        # Nano tier (~140-230B)
+        # Nano tier (~140-230B): 4ch signed + add_cb beats 1-byte single by >10% val
         (
             "nano",
-            "nano_elm165_4ch_K8_d11_pow_single",
+            "nano_4ch_K6_F86_d11_signed_addcb",
             JellyTemplateConfig(
-                C=52, K=8, div=11, channels="4ch", elm_hidden=165, elm_mode="relu", weight_mode="pow", pair_mode="single"
+                C=52, K=6, div=11, channels="4ch", F=86, weight_mode="add_cb", pair_mode="signed"
             ),
-            {"zh_repeat": 1, "num_restarts": 8, "cd_sweeps": 20, "polish_pairs": 96},
+            {"soft_restarts": 14, "sub_cd_sweeps": 14, "full_cd_sweeps": 14, "polish_pairs": 86},
         ),
-        # Compact tier (~250-380B)
+        (
+            "nano",
+            "nano_4ch_K5_F87_d10_signed_addcb",
+            JellyTemplateConfig(
+                C=52, K=5, div=10, channels="4ch", F=87, weight_mode="add_cb", pair_mode="signed"
+            ),
+            {"soft_restarts": 14, "sub_cd_sweeps": 14, "full_cd_sweeps": 14, "polish_pairs": 87},
+        ),
+        # Compact tier (~250-380B): untruncated 4ch K=6 (341B) vs 4ch K=7 F=161 (380B)
         (
             "compact",
-            "compact_elm312_4ch_K8_d11_pow_single",
+            "compact_4ch_K6_d11_signed_addcb",
             JellyTemplateConfig(
-                C=52, K=8, div=11, channels="4ch", elm_hidden=312, elm_mode="relu", weight_mode="pow", pair_mode="single"
+                C=52, K=6, div=11, channels="4ch", F=None, weight_mode="add_cb", pair_mode="signed"
             ),
-            {"zh_repeat": 1, "num_restarts": 7, "cd_sweeps": 20, "polish_pairs": 96},
+            {"soft_restarts": 14, "sub_cd_sweeps": 12, "full_cd_sweeps": 12, "polish_pairs": 144},
         ),
-        # High-Acc tier (~400-620B)
+        (
+            "compact",
+            "compact_4ch_K7_F161_d11_signed_addcb",
+            JellyTemplateConfig(
+                C=52, K=7, div=11, channels="4ch", F=161, weight_mode="add_cb", pair_mode="signed"
+            ),
+            {"soft_restarts": 14, "sub_cd_sweeps": 12, "full_cd_sweeps": 12, "polish_pairs": 161},
+        ),
+        # High-Acc tier (~400-620B): 4ch + 275-neuron ReLU ELM + signed add_cb (619B)
         (
             "highacc",
-            "highacc_elm256_4ch_K8_d11_pow_signed",
+            "highacc_elm275_4ch_K6_d11_signed_addcb",
             JellyTemplateConfig(
-                C=52, K=8, div=11, channels="4ch", elm_hidden=256, elm_mode="relu", weight_mode="pow", pair_mode="signed"
+                C=52, K=6, div=11, channels="4ch", elm_hidden=275, elm_mode="relu", weight_mode="add_cb", pair_mode="signed"
             ),
-            {"zh_repeat": 1, "num_restarts": 6, "cd_sweeps": 18, "polish_pairs": 128},
+            {"soft_restarts": 16, "sub_cd_sweeps": 10, "full_cd_sweeps": 8, "polish_pairs": 128},
+        ),
+        (
+            "highacc",
+            "highacc_elm275_4ch_K5_d11_signed_addcb",
+            JellyTemplateConfig(
+                C=52, K=5, div=11, channels="4ch", elm_hidden=275, elm_mode="relu", weight_mode="add_cb", pair_mode="signed"
+            ),
+            {"soft_restarts": 16, "sub_cd_sweeps": 10, "full_cd_sweeps": 8, "polish_pairs": 128},
         ),
     ]
     out: list[dict[str, Any]] = []
@@ -703,30 +727,37 @@ def render_stage2_colab_script(
     max_wall_sec: int = 1600,
     seed: int = 202604,
 ) -> str:
-    """Generate self-contained Colab GPU Stage-2 deep optimization script (ZERO test leakage)."""
+    """Generate self-contained Colab GPU Stage-2 deep optimization script (ZERO test leakage).
+
+    Two-phase global-to-local CUDA pipeline:
+      - Phase A (all candidates): Multi-seed annealed Gumbel-Softmax relaxation with
+        global RMS conditioning (`bs=4096`, `tau: 1.5 -> 0.004..0.006`, `steps=5000`),
+        rapidly selecting the top architecture + top-2 discrete basins per Pareto tier.
+      - Phase B (tier champions): Stratified balanced-subset CD+SA (`300/class = 15,600`)
+        followed by full 45,500-sample exact `discrete_coordinate_search`, joint 2-byte
+        `(w1, w2)` `pairwise_swap_polish`, and final greedy cleanup CD.
+    """
     cands_json = json.dumps(list(candidates), ensure_ascii=False)
     return f'''#!/usr/bin/env python3
 """Auto-generated Colab GPU Stage-2 deep Pareto search for Bilingual-Chars-52 (ZERO test leakage)."""
 import gc
 import json
+import math
 import sys
 import time
 import numpy as np
 import torch
+import torch.nn.functional as F_nn
 
 sys.path.insert(0, "/content")
 from features import JellyTemplateConfig, expand_features_for_pairs, extract_features, get_dictionary
 from gpu_search_core import (
-    SearchConfig,
     discrete_coordinate_search,
     evaluate_discrete_float64,
     expand_features_for_budget,
     fit_linear_teacher,
-    matching_pursuit_init,
-    optimize_soft_dictionary,
     pair_mode_to_budget,
     pairwise_swap_polish,
-    search_jelly_weights,
 )
 
 T0 = time.perf_counter()
@@ -753,6 +784,12 @@ with np.load("/content/bilingual_chars52.npz", allow_pickle=False) as d:
     is_zh_val = d["is_zh_val"].astype(bool)
 
 print(f"[stage2] Loaded train={{X_train_img.shape}} val={{X_val_img.shape}} (test NOT loaded)", flush=True)
+
+# Deterministic stratified balanced subset (300/class = 15,600 samples) for fast balanced CD warm-up
+_sub_rng = np.random.default_rng(GLOBAL_SEED)
+BALANCED_SUB_IDS = np.concatenate(
+    [_sub_rng.choice(np.flatnonzero(y_train == c), size=300, replace=False) for c in range(52)]
+)
 
 
 def extract_features_chunked(imgs, base_cfg, chunk_size=4096):
@@ -819,226 +856,322 @@ def eval_splits(xtr, xva, cfg, D, idx):
     }}
 
 
-results = []
-n_cands = len(CANDIDATES)
+def score_tuple(m):
+    return (m["val_acc"], m["val_macro_acc"], m["train_acc"])
+
+
+def run_annealed_soft_search(xtr_eff_s, xva_eff_s, D, num_restarts, base_seed, deadline):
+    """Run diverse multi-seed annealed Gumbel-Softmax searches on CUDA (~2-4s/seed)."""
+    dev = torch.device("cuda")
+    X_tr = torch.tensor(xtr_eff_s.astype(np.float32), device=dev)
+    X_va = torch.tensor(xva_eff_s.astype(np.float32), device=dev)
+    y_tr_t = torch.tensor(y_train, dtype=torch.long, device=dev)
+    D_t = torch.tensor(D.astype(np.float32), device=dev)
+    N, F = X_tr.shape
+    V, C = D_t.shape
+
+    # Curated hyperparameter schedule diversity proven in C=52 ablations
+    profiles = [
+        (5500, 0.30, 1.5, 0.005, 0.20, 0.65, 4096, 1.00, 0.0),
+        (5500, 0.28, 1.5, 0.004, 0.22, 0.65, 4096, 1.15, 0.0),
+        (5500, 0.30, 1.5, 0.005, 0.20, 0.65, 4096, 1.30, 0.0),
+        (6000, 0.32, 1.5, 0.005, 0.25, 0.68, 4096, 1.00, 0.0),
+        (5500, 0.26, 1.5, 0.006, 0.18, 0.65, 4096, 1.20, 0.0),
+        (6000, 0.30, 1.5, 0.004, 0.20, 0.65, 8192, 1.00, 0.0),
+        (6000, 0.30, 1.5, 0.004, 0.20, 0.65, 8192, 1.25, 0.0),
+        (5500, 0.28, 1.5, 0.008, 0.22, 0.65, 4096, 1.00, 0.005),
+    ]
+
+    found = []
+    for r in range(num_restarts):
+        if time.perf_counter() > deadline:
+            break
+        steps, lr, tau_s, tau_e, g_sc, g_end, bs, zhw, ent_r = profiles[r % len(profiles)]
+        cw = torch.ones(C, dtype=torch.float32, device=dev)
+        if zhw != 1.0:
+            cw[26:] = float(zhw)
+
+        gen = torch.Generator(device=dev)
+        gen.manual_seed(int(base_seed + r * 313))
+        phi = (0.05 * torch.randn((F, V), generator=gen, device=dev)).detach().requires_grad_(True)
+        log_scale = torch.tensor(math.log(2.5), dtype=torch.float32, device=dev, requires_grad=True)
+        opt = torch.optim.AdamW([{{"params": [phi], "lr": lr}}, {{"params": [log_scale], "lr": lr * 0.2}}])
+        sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=steps, eta_min=lr * 0.01)
+
+        best_r_va = -1.0
+        best_r_idx = None
+        for step in range(steps):
+            frac = step / max(1, steps - 1)
+            tau = tau_s * ((tau_e / tau_s) ** frac)
+            g_amp = max(0.0, 1.0 - frac / g_end) * g_sc
+            perm = torch.randint(0, N, (bs,), generator=gen, device=dev)
+            xb, yb = X_tr[perm], y_tr_t[perm]
+            opt.zero_grad(set_to_none=True)
+            if g_amp > 0.0:
+                u = torch.rand((F, V), generator=gen, device=dev).clamp(1e-6, 1.0 - 1e-6)
+                lphi = (phi + g_amp * (-torch.log(-torch.log(u)))) / tau
+            else:
+                lphi = phi / tau
+            P = torch.softmax(lphi, dim=-1)
+            scale = torch.exp(log_scale.clamp(-8.0, 8.0))
+            logits = (xb @ (P @ D_t)) * scale
+            loss = F_nn.cross_entropy(logits, yb, weight=cw)
+            if ent_r > 0.0:
+                ent = -(P * torch.log(P.clamp(min=1e-9))).sum(dim=-1).mean()
+                loss = loss + ent_r * (0.2 + 0.8 * frac) * ent
+            loss.backward()
+            opt.step()
+            sched.step()
+
+            if (step + 1) % 500 == 0 or step == steps - 1:
+                with torch.no_grad():
+                    hi = phi.argmax(dim=-1)
+                    preds = (X_va @ D_t[hi]).argmax(dim=1)
+                    va = float((preds.cpu().numpy() == y_val).mean())
+                    if va > best_r_va:
+                        best_r_va = va
+                        best_r_idx = hi.cpu().numpy().astype(np.int64)
+
+        found.append((best_r_va, f"soft_r{{r}}_bs{{bs}}_zh{{zhw}}", best_r_idx))
+
+    del X_tr, X_va, y_tr_t, D_t
+    torch.cuda.empty_cache()
+    found.sort(key=lambda x: x[0], reverse=True)
+    return found
+
+
+# ===========================================================================
+# PHASE A: Fast Multi-Seed Soft-Dictionary Global Search Across All Candidates
+# ===========================================================================
+phase_a_records = []
+phase_a_budget_end = T0 + min(360.0, MAX_WALL_SEC * 0.28)
+print(f"[stage2] === PHASE A: Multi-seed annealed soft-dictionary across {{len(CANDIDATES)}} candidates ===", flush=True)
+
 for idx_c, item in enumerate(CANDIDATES):
-    elapsed_total = time.perf_counter() - T0
-    remaining_total = MAX_WALL_SEC - elapsed_total
-    if remaining_total < 45:
-        print(f"[stage2] Only {{remaining_total:.1f}}s left; stopping before {{item['name']}}.", flush=True)
-        break
-
-    # Allocate fair per-candidate wall-clock budget
-    cands_left = max(1, n_cands - idx_c)
-    cand_budget = float(item.get("budget_sec", remaining_total / cands_left))
-    cand_deadline = time.perf_counter() + min(cand_budget, remaining_total - 25.0)
-
-    t_start = time.perf_counter()
+    t_c = time.perf_counter()
     cfg_d = item["config"]
     cfg = JellyTemplateConfig(**cfg_d)
     D = get_dictionary(cfg.C, cfg.weight_mode)
     bpf, alpha = pair_mode_to_budget(cfg.pair_mode)
     xtr_raw, xva_raw = get_xy_features(cfg_d)
-
-    zh_rep = int(item.get("zh_repeat", 1))
-    if zh_rep > 1:
-        xtr_opt = np.concatenate([xtr_raw] + [xtr_raw[is_zh_train]] * (zh_rep - 1), axis=0)
-        ytr_opt = np.concatenate([y_train] + [y_train[is_zh_train]] * (zh_rep - 1), axis=0)
-    else:
-        xtr_opt, ytr_opt = xtr_raw, y_train
-
-    xtr_eff = expand_features_for_budget(xtr_opt, bytes_per_feature=bpf, pair_alpha=alpha)
+    xtr_eff = expand_features_for_budget(xtr_raw, bytes_per_feature=bpf, pair_alpha=alpha)
     xva_eff = expand_features_for_budget(xva_raw, bytes_per_feature=bpf, pair_alpha=alpha)
-    F_raw = xtr_raw.shape[1]
-    F_eff = xtr_eff.shape[1]
-    explicit_pairs = [(f, f + F_raw) for f in range(F_raw)] if bpf == 2 else None
+    gscale = float(np.sqrt(np.mean(xtr_eff * xtr_eff))) + 1e-12
+    xtr_eff_s = xtr_eff / gscale
+    xva_eff_s = xva_eff / gscale
 
     teacher = fit_linear_teacher(
         X_train=xtr_raw, y_train=y_train, X_val=xva_raw, y_val=y_val,
-        num_classes=52, device="cuda", fit_bias=False, ce_steps=120, use_lbfgs=True,
-    )
-    print(
-        f"[stage2 {{idx_c+1}}/{{n_cands}}] {{item['name']}} ({{item['total_bytes']}}B, F_eff={{F_eff}}) "
-        f"teacher_val={{teacher.val_acc*100:.2f}}% budget={{min(cand_budget, remaining_total-25):.0f}}s",
-        flush=True,
+        num_classes=52, device="cuda", fit_bias=False, ce_steps=100, use_lbfgs=True,
     )
 
-    best_idx = None
-    best_metrics = None
-    history = []
+    n_soft = int(item.get("soft_restarts", 12))
+    rem_c = max(1, len(CANDIDATES) - idx_c)
+    cand_soft_dl = min(phase_a_budget_end, time.perf_counter() + max(25.0, (phase_a_budget_end - time.perf_counter()) / rem_c))
+    found = run_annealed_soft_search(xtr_eff_s, xva_eff_s, D, n_soft, GLOBAL_SEED + idx_c * 2003, cand_soft_dl)
+
+    # Also include any provided warm_start_idx
+    top_basins = []
+    if item.get("warm_start_idx") is not None:
+        ws = np.asarray(item["warm_start_idx"], dtype=np.int64)
+        wm = eval_splits(xtr_raw, xva_raw, cfg, D, ws)
+        top_basins.append((score_tuple(wm), "warm_start", ws, wm))
+    for _, label, w_idx in found[:3]:
+        m = eval_splits(xtr_raw, xva_raw, cfg, D, w_idx)
+        top_basins.append((score_tuple(m), label, w_idx, m))
+    top_basins.sort(key=lambda x: x[0], reverse=True)
+
+    best_s, best_lbl, best_w, best_m = top_basins[0]
+    print(
+        f"[PhaseA {{idx_c+1}}/{{len(CANDIDATES)}}] {{item['tier']:7s}} {{item['name']:36s}} {{item['total_bytes']:3d}}B "
+        f"tea={{teacher.val_acc*100:5.2f}}% | best_soft={{best_m['val_acc']*100:5.2f}}% "
+        f"(EN={{best_m['val_en_acc']*100:5.2f}}% ZH={{best_m['val_zh_acc']*100:5.2f}}% mac={{best_m['val_macro_acc']*100:5.2f}}%) "
+        f"[{{len(found)}} seeds, {{time.perf_counter()-t_c:.1f}}s]",
+        flush=True,
+    )
+    phase_a_records.append({{
+        "item": item,
+        "teacher_summary": teacher.summary_dict(),
+        "top_basins": [(lbl, w.tolist(), m) for _, lbl, w, m in top_basins[:2]],
+        "best_metrics": best_m,
+        "best_idx": best_w.tolist(),
+        "phase_a_sec": round(time.perf_counter() - t_c, 2),
+    }})
+    del xtr_raw, xva_raw, xtr_eff, xva_eff, xtr_eff_s, xva_eff_s, teacher
+    gc.collect()
+    torch.cuda.empty_cache()
+
+# Pick the #1 winning architecture per tier for heavy Phase-B CD + Pairwise Polish!
+tier_champions = {{}}
+for rec in phase_a_records:
+    t = rec["item"]["tier"]
+    if t not in tier_champions or score_tuple(rec["best_metrics"]) > score_tuple(tier_champions[t]["best_metrics"]):
+        tier_champions[t] = rec
+
+# Allocate remaining wall-clock budget across tier champions (weight highacc highest since F_eff=550)
+tier_order = [t for t in ("nano", "compact", "highacc") if t in tier_champions]
+tier_weights = {{"nano": 0.22, "compact": 0.33, "highacc": 0.45}}
+w_sum = sum(tier_weights.get(t, 0.33) for t in tier_order)
+
+print(f"[stage2] === PHASE B: Deep Balanced-CD -> Full-CD -> Pairwise Polish on {{len(tier_order)}} tier champions ===", flush=True)
+remaining_for_b = max(60.0, (T0 + MAX_WALL_SEC) - time.perf_counter() - 25.0)
+
+results = []
+# Record non-champion Phase-A candidates too so all data is preserved
+champ_names = {{tier_champions[t]["item"]["name"] for t in tier_order}}
+for rec in phase_a_records:
+    if rec["item"]["name"] not in champ_names:
+        it = rec["item"]
+        results.append({{
+            "tier": it["tier"],
+            "name": it["name"],
+            "config": it["config"],
+            "zh_repeat": 1,
+            "code_bytes": it["code_bytes"],
+            "weight_bytes": it["weight_bytes"],
+            "total_bytes": it["total_bytes"],
+            "teacher_summary": rec["teacher_summary"],
+            "best_metrics": rec["best_metrics"],
+            "weights_idx": rec["best_idx"],
+            "history": [{{"phase": "phase_a_best", **rec["best_metrics"]}}],
+            "elapsed_sec": rec["phase_a_sec"],
+        }})
+
+for idx_t, tier in enumerate(tier_order):
+    rec = tier_champions[tier]
+    item = rec["item"]
+    t_b = time.perf_counter()
+    rem_now = (T0 + MAX_WALL_SEC) - time.perf_counter() - 25.0
+    if rem_now < 30.0:
+        results.append({{
+            "tier": item["tier"], "name": item["name"], "config": item["config"], "zh_repeat": 1,
+            "code_bytes": item["code_bytes"], "weight_bytes": item["weight_bytes"], "total_bytes": item["total_bytes"],
+            "teacher_summary": rec["teacher_summary"], "best_metrics": rec["best_metrics"],
+            "weights_idx": rec["best_idx"], "history": [{{"phase": "phase_a_only", **rec["best_metrics"]}}],
+            "elapsed_sec": rec["phase_a_sec"],
+        }})
+        continue
+
+    share = remaining_for_b * (tier_weights.get(tier, 0.33) / w_sum)
+    cand_deadline = time.perf_counter() + min(share, rem_now)
+
+    cfg_d = item["config"]
+    cfg = JellyTemplateConfig(**cfg_d)
+    D = get_dictionary(cfg.C, cfg.weight_mode)
+    bpf, alpha = pair_mode_to_budget(cfg.pair_mode)
+    xtr_raw, xva_raw = get_xy_features(cfg_d)
+    xtr_eff = expand_features_for_budget(xtr_raw, bytes_per_feature=bpf, pair_alpha=alpha)
+    xva_eff = expand_features_for_budget(xva_raw, bytes_per_feature=bpf, pair_alpha=alpha)
+    gscale = float(np.sqrt(np.mean(xtr_eff * xtr_eff))) + 1e-12
+    xtr_eff_s = xtr_eff / gscale
+    xva_eff_s = xva_eff / gscale
+    F_raw = xtr_raw.shape[1]
+    explicit_pairs = [(f, f + F_raw) for f in range(F_raw)] if bpf == 2 else None
+
+    print(
+        f"[PhaseB {{tier:7s}}] {{item['name']}} ({{item['total_bytes']}}B) budget={{cand_deadline - time.perf_counter():.0f}}s",
+        flush=True,
+    )
+    best_idx = np.asarray(rec["best_idx"], dtype=np.int64)
+    best_metrics = dict(rec["best_metrics"])
+    history = [{{"phase": "phase_a_init", **best_metrics, "t": 0.0}}]
 
     def _consider(label, cand_w, extra=None):
         nonlocal best_idx, best_metrics
         m = eval_splits(xtr_raw, xva_raw, cfg, D, cand_w)
-        rec = {{"phase": label, **m, "t": round(time.perf_counter() - t_start, 1)}}
+        rec_h = {{"phase": label, **m, "t": round(time.perf_counter() - t_b, 1)}}
         if extra:
-            rec.update(extra)
-        history.append(rec)
+            rec_h.update(extra)
+        history.append(rec_h)
         print(
-            f"   -> {{label:28s}} val={{m['val_acc']*100:5.2f}}% "
-            f"(EN={{m['val_en_acc']*100:5.2f}}% ZH={{m['val_zh_acc']*100:5.2f}}% macro={{m['val_macro_acc']*100:5.2f}}%) "
-            f"tr={{m['train_acc']*100:5.2f}}% [{{rec['t']:.1f}}s]",
+            f"   -> {{label:26s}} val={{m['val_acc']*100:5.2f}}% "
+            f"(EN={{m['val_en_acc']*100:5.2f}}% ZH={{m['val_zh_acc']*100:5.2f}}% mac={{m['val_macro_acc']*100:5.2f}}%) "
+            f"tr={{m['train_acc']*100:5.2f}}% [{{rec_h['t']:.1f}}s]",
             flush=True,
         )
-        if best_metrics is None or (
-            m["val_acc"] > best_metrics["val_acc"] + 1e-9
-            or (abs(m["val_acc"] - best_metrics["val_acc"]) <= 1e-9 and m["val_macro_acc"] > best_metrics["val_macro_acc"] + 1e-9)
-            or (
-                abs(m["val_acc"] - best_metrics["val_acc"]) <= 1e-9
-                and abs(m["val_macro_acc"] - best_metrics["val_macro_acc"]) <= 1e-9
-                and m["train_acc"] > best_metrics["train_acc"] + 1e-9
-            )
-        ):
+        if score_tuple(m) > score_tuple(best_metrics):
             best_metrics = m
             best_idx = np.asarray(cand_w, dtype=np.int64).copy()
 
-    # Optional warm-start refinement first (SA + CD + extended pairwise polishing)
-    ws = item.get("warm_start_idx")
-    cd_sweeps = int(item.get("cd_sweeps", 18 if is_fast_gpu else 14))
-    polish_pairs = int(item.get("polish_pairs", 96 if is_fast_gpu else 64))
-    polish_top_k = int(item.get("polish_top_k", 16))
-    sa_temp = float(item.get("sa_temp_start", 0.0045))
-    soft_steps = int(item.get("soft_steps", 500))
-    num_restarts = int(item.get("num_restarts", 6 if is_fast_gpu else 4))
+    sub_sweeps = int(item.get("sub_cd_sweeps", 12))
+    full_sweeps = int(item.get("full_cd_sweeps", 10))
+    polish_pairs = int(item.get("polish_pairs", 128))
 
-    if ws is not None:
-        ws_arr = np.asarray(ws, dtype=np.int64)
-        _consider("warm_start_init", ws_arr)
-        for sa_round, (sa_t, w_ce) in enumerate(((0.0, 0), (sa_temp, 0), (sa_temp * 1.5, 1))):
-            if time.perf_counter() > cand_deadline - 20:
-                break
-            cd_r = discrete_coordinate_search(
-                X_train=xtr_eff, y_train=ytr_opt, D=D, init_idx=best_idx,
-                X_val=xva_eff, y_val=y_val, device="cuda",
-                max_sweeps=cd_sweeps, warmup_ce_sweeps=w_ce,
-                objective="acc_margin", sa_temp_start=sa_t, sa_temp_end=0.0,
-                margin_weight=0.01, max_tile_mb=tile_mb, patience=3,
-                seed=GLOBAL_SEED + idx_c * 97 + sa_round * 31,
-            )
-            _consider(f"warm_cd_sa{{sa_round}}", cd_r.best_idx, {{"sweeps": cd_r.sweeps_completed, "moves": cd_r.moves_accepted}})
-            if time.perf_counter() < cand_deadline - 25:
-                pol_r = pairwise_swap_polish(
-                    X_train=xtr_eff, y_train=ytr_opt, D=D, init_idx=best_idx,
-                    X_val=xva_eff, y_val=y_val, device="cuda",
-                    pairs=explicit_pairs if (sa_round == 0 and explicit_pairs is not None) else None,
-                    max_pairs=polish_pairs, top_k_per_feat=polish_top_k,
-                    margin_weight=0.01, max_tile_mb=tile_mb,
-                    seed=GLOBAL_SEED + idx_c * 97 + sa_round * 31 + 7,
-                )
-                if pol_r.moves_accepted > 0:
-                    cd_clean = discrete_coordinate_search(
-                        X_train=xtr_eff, y_train=ytr_opt, D=D, init_idx=pol_r.best_idx,
-                        X_val=xva_eff, y_val=y_val, device="cuda",
-                        max_sweeps=4, warmup_ce_sweeps=0, objective="acc_margin",
-                        sa_temp_start=0.0, max_tile_mb=tile_mb,
-                        seed=GLOBAL_SEED + idx_c * 97 + sa_round * 31 + 13,
-                    )
-                    _consider(f"warm_polish{{sa_round}}", cd_clean.best_idx, {{"pol_moves": pol_r.moves_accepted}})
-
-    # Multi-restart discrete search loop respecting cand_deadline cleanly
-    rng = np.random.default_rng(GLOBAL_SEED + idx_c * 1009)
-    for r in range(num_restarts):
-        if time.perf_counter() > cand_deadline - 15:
-            print(f"   -> deadline reached after {{r}}/{{num_restarts}} restarts", flush=True)
+    # Step B1: Balanced-subset CD + mild SA on top-2 Phase-A basins (3x faster sweeps + lifts EN & ZH together)
+    for b_i, (b_lbl, b_w_list, _) in enumerate(rec["top_basins"]):
+        if b_i > 0 and time.perf_counter() > cand_deadline - 120.0:
             break
-        r_seed = GLOBAL_SEED + idx_c * 1009 + r * 313
-        if r == 0:
-            strat = "matching_pursuit"
-            init_w = matching_pursuit_init(
-                X_train=xtr_eff, teacher_W=teacher.W, D=D, device="cuda",
-                num_sweeps=6, y_train=ytr_opt, noise_std=0.0, seed=r_seed,
-            )
-            use_sa = False
-        elif r in (1, 2):
-            strat = f"soft_gumbel_r{{r}}"
-            soft_r = optimize_soft_dictionary(
-                X_train=xtr_eff, y_train=ytr_opt, D=D, X_val=xva_eff, y_val=y_val,
-                teacher_W=teacher.W if r == 1 else None,
-                device="cuda", steps=soft_steps, batch_size=2048,
-                lr=0.15 if r == 1 else 0.18, tau_start=2.0, tau_end=0.06,
-                use_gumbel=True, straight_through=(r == 2),
-                entropy_reg=1e-3, eval_every=25, seed=r_seed,
-            )
-            init_w = soft_r.best_hard_idx
-            use_sa = True
-        elif r % 2 == 1:
-            strat = f"noisy_mp_sa_r{{r}}"
-            init_w = matching_pursuit_init(
-                X_train=xtr_eff, teacher_W=teacher.W, D=D, device="cuda",
-                num_sweeps=5, y_train=ytr_opt, noise_std=0.35 + 0.15 * (r // 2), seed=r_seed,
-            )
-            use_sa = True
-        else:
-            strat = f"random_sa_r{{r}}"
-            init_w = rng.integers(0, D.shape[0], size=F_eff, dtype=np.int64)
-            use_sa = True
-
-        cd_r = discrete_coordinate_search(
-            X_train=xtr_eff, y_train=ytr_opt, D=D, init_idx=init_w,
-            X_val=xva_eff, y_val=y_val, device="cuda",
-            max_sweeps=cd_sweeps, warmup_ce_sweeps=2,
-            objective="acc_margin", sa_temp_start=sa_temp if use_sa else 0.0,
-            sa_temp_end=0.0, margin_weight=0.01, max_tile_mb=tile_mb,
-            patience=3, seed=r_seed,
+        b_w = np.asarray(b_w_list, dtype=np.int64)
+        cd_sub = discrete_coordinate_search(
+            X_train=xtr_eff_s[BALANCED_SUB_IDS], y_train=y_train[BALANCED_SUB_IDS], D=D, init_idx=b_w,
+            X_val=xva_eff_s, y_val=y_val, device="cuda",
+            max_sweeps=sub_sweeps if b_i == 0 else max(6, sub_sweeps // 2),
+            warmup_ce_sweeps=1, objective="acc_margin",
+            sa_temp_start=0.0022 if b_i == 0 else 0.0030, sa_temp_end=0.0,
+            margin_weight=0.01, max_tile_mb=tile_mb, patience=3,
+            seed=GLOBAL_SEED + idx_t * 503 + b_i * 71,
         )
-        cand_w = cd_r.best_idx
-        pol_moves = 0
-        if polish_pairs > 0 and time.perf_counter() < cand_deadline - 20:
-            pol_r = pairwise_swap_polish(
-                X_train=xtr_eff, y_train=ytr_opt, D=D, init_idx=cand_w,
-                X_val=xva_eff, y_val=y_val, device="cuda",
-                pairs=explicit_pairs if (explicit_pairs is not None and r % 2 == 0) else None,
-                max_pairs=polish_pairs, top_k_per_feat=polish_top_k,
-                margin_weight=0.01, max_tile_mb=tile_mb, seed=r_seed + 7,
-            )
-            cand_w = pol_r.best_idx
-            pol_moves = pol_r.moves_accepted
-            if pol_moves > 0:
-                cd2 = discrete_coordinate_search(
-                    X_train=xtr_eff, y_train=ytr_opt, D=D, init_idx=cand_w,
-                    X_val=xva_eff, y_val=y_val, device="cuda",
-                    max_sweeps=4, warmup_ce_sweeps=0, objective="acc_margin",
-                    sa_temp_start=0.0, margin_weight=0.01, max_tile_mb=tile_mb,
-                    seed=r_seed + 13,
-                )
-                cand_w = cd2.best_idx
+        _consider(f"bal_cd_basin{{b_i}}", cd_sub.best_idx, {{"sweeps": cd_sub.sweeps_completed, "moves": cd_sub.moves_accepted}})
 
-        _consider(strat, cand_w, {{"sweeps": cd_r.sweeps_completed, "moves": cd_r.moves_accepted, "pol_moves": pol_moves}})
-
-    # Final high-intensity polish pass on the candidate's best weights if time permits
-    if best_idx is not None and time.perf_counter() < cand_deadline - 15:
-        pol_fin = pairwise_swap_polish(
-            X_train=xtr_eff, y_train=ytr_opt, D=D, init_idx=best_idx,
-            X_val=xva_eff, y_val=y_val, device="cuda",
-            pairs=None, max_pairs=min(128, max(polish_pairs, 64)), top_k_per_feat=polish_top_k,
-            margin_weight=0.01, max_tile_mb=tile_mb, seed=GLOBAL_SEED + idx_c * 777 + 99,
+    # Step B2: Full 45,500-sample exact greedy CD from best basin
+    if time.perf_counter() < cand_deadline - 30.0:
+        cd_full = discrete_coordinate_search(
+            X_train=xtr_eff_s, y_train=y_train, D=D, init_idx=best_idx,
+            X_val=xva_eff_s, y_val=y_val, device="cuda",
+            max_sweeps=full_sweeps, warmup_ce_sweeps=0, objective="acc_margin",
+            sa_temp_start=0.0, sa_temp_end=0.0,
+            margin_weight=0.01, max_tile_mb=tile_mb, patience=2,
+            seed=GLOBAL_SEED + idx_t * 503 + 201,
         )
-        if pol_fin.moves_accepted > 0:
-            cd_fin = discrete_coordinate_search(
-                X_train=xtr_eff, y_train=ytr_opt, D=D, init_idx=pol_fin.best_idx,
-                X_val=xva_eff, y_val=y_val, device="cuda",
-                max_sweeps=5, warmup_ce_sweeps=0, objective="acc_margin",
+        _consider("full_cd_greedy", cd_full.best_idx, {{"sweeps": cd_full.sweeps_completed, "moves": cd_full.moves_accepted}})
+
+    # Step B3: Joint 2-byte (w1_f, w2_f) pairwise swap polish on full 45,500 samples
+    if time.perf_counter() < cand_deadline - 35.0:
+        pol = pairwise_swap_polish(
+            X_train=xtr_eff_s, y_train=y_train, D=D, init_idx=best_idx,
+            X_val=xva_eff_s, y_val=y_val, device="cuda",
+            pairs=explicit_pairs, max_pairs=polish_pairs, top_k_per_feat=16,
+            margin_weight=0.01, max_tile_mb=tile_mb,
+            seed=GLOBAL_SEED + idx_t * 503 + 307,
+        )
+        _consider("full_pair_polish", pol.best_idx, {{"pol_moves": pol.moves_accepted}})
+        if pol.moves_accepted > 0 and time.perf_counter() < cand_deadline - 25.0:
+            cd_clean = discrete_coordinate_search(
+                X_train=xtr_eff_s, y_train=y_train, D=D, init_idx=best_idx,
+                X_val=xva_eff_s, y_val=y_val, device="cuda",
+                max_sweeps=4, warmup_ce_sweeps=0, objective="acc_margin",
                 sa_temp_start=0.0, margin_weight=0.01, max_tile_mb=tile_mb,
-                seed=GLOBAL_SEED + idx_c * 777 + 101,
+                seed=GLOBAL_SEED + idx_t * 503 + 409,
             )
-            _consider("final_polish", cd_fin.best_idx, {{"pol_moves": pol_fin.moves_accepted}})
+            _consider("full_cd_cleanup", cd_clean.best_idx, {{"sweeps": cd_clean.sweeps_completed, "moves": cd_clean.moves_accepted}})
 
-    assert best_idx is not None and best_metrics is not None
+    # Step B4: If extra budget remains, run a gentle SA escape + greedy re-polish on full data
+    if time.perf_counter() < cand_deadline - 80.0:
+        cd_sa = discrete_coordinate_search(
+            X_train=xtr_eff_s, y_train=y_train, D=D, init_idx=best_idx,
+            X_val=xva_eff_s, y_val=y_val, device="cuda",
+            max_sweeps=6, warmup_ce_sweeps=0, objective="acc_margin",
+            sa_temp_start=0.0015, sa_temp_end=0.0,
+            margin_weight=0.01, max_tile_mb=tile_mb, patience=2,
+            seed=GLOBAL_SEED + idx_t * 503 + 521,
+        )
+        _consider("full_cd_sa_escape", cd_sa.best_idx, {{"sweeps": cd_sa.sweeps_completed, "moves": cd_sa.moves_accepted}})
+
     results.append({{
         "tier": item["tier"],
         "name": item["name"],
         "config": cfg_d,
-        "zh_repeat": zh_rep,
+        "zh_repeat": 1,
         "code_bytes": item["code_bytes"],
         "weight_bytes": item["weight_bytes"],
         "total_bytes": item["total_bytes"],
-        "teacher_summary": teacher.summary_dict(),
+        "teacher_summary": rec["teacher_summary"],
         "best_metrics": best_metrics,
         "weights_idx": [int(v) for v in best_idx.tolist()],
         "history": history,
-        "elapsed_sec": round(time.perf_counter() - t_start, 2),
+        "elapsed_sec": round(rec["phase_a_sec"] + (time.perf_counter() - t_b), 2),
     }})
-    del xtr_raw, xva_raw, xtr_opt, ytr_opt, xtr_eff, xva_eff, teacher
+    del xtr_raw, xva_raw, xtr_eff, xva_eff, xtr_eff_s, xva_eff_s
     gc.collect()
     torch.cuda.empty_cache()
 
