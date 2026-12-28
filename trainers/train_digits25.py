@@ -808,7 +808,7 @@ def generate_colab_search_script(
             log(f"Adaptive compute mode: {{'FAST (A100/H100-class)' if fast_gpu else 'BALANCED (L4/T4-class)'}}")
 
             # =====================================================================
-            # Helper: Select diverse Stage 2A finalists per tier
+            # Helper: Select high-performing diverse Stage 2A finalists per tier
             # =====================================================================
             def pick_tier_finalists(tier: str, max_count: int) -> list[dict]:
                 lo, hi = TIER_BOUNDS[tier]
@@ -824,7 +824,6 @@ def generate_colab_search_script(
                     cfg_obj = JellyTemplateConfig(**cfg_d)
                     c_b, w_b, t_b = exact_byte_counts(cfg_obj)
                     if not (lo <= t_b <= hi):
-                        # Fallback to pow if add_cb/mul_sq bumped bytes by 1-2 past ceiling
                         cfg_d["weight_mode"] = "pow"
                         cfg_obj = JellyTemplateConfig(**cfg_d)
                         c_b, w_b, t_b = exact_byte_counts(cfg_obj)
@@ -848,32 +847,55 @@ def generate_colab_search_script(
                     )
                     return True
 
-                # 1. Pick top candidate from each distinct architectural family first
-                families_seen = set()
-                for r in tier_rows:
-                    if r["family"] not in families_seen:
-                        if _try_add(r, best_wm, best_pair_mode):
-                            families_seen.add(r["family"])
+                if tier == "nano":
+                    # Prioritize highest-capacity spatial templates (146..155B) over weak small-H ELM
+                    spatial_rows = [r for r in tier_rows if r["family"] == "spatial"]
+                    # Prefer distinct (K, bias) combos with highest teacher_val_acc
+                    seen_kb = set()
+                    for r in spatial_rows:
+                        kb = (r["config"]["K"], r["config"]["channels"], r["config"]["bias"])
+                        if kb not in seen_kb and r["total_bytes"] >= 140:
+                            if _try_add(r, best_wm):
+                                seen_kb.add(kb)
                         if len(chosen) >= max_count:
                             break
-                # 2. For nano, ensure we include an ultra-compact <= 125B option if space remains
-                if tier == "nano" and len(chosen) < max_count:
-                    ultra = [r for r in tier_rows if r["total_bytes"] <= 125]
-                    if ultra:
-                        _try_add(ultra[0], best_wm)
-                # 3. Fill remaining slots with highest teacher_val_acc overall (incl. pow if best_wm != pow)
+                elif tier == "compact":
+                    # Head-to-head across: best 2-byte signed pair (~250B), best large-F 1-byte spatial (~242B), best ~190B spatial
+                    for pred in (
+                        lambda r: r["family"] == "pair2b" and r["total_bytes"] >= 230,
+                        lambda r: r["family"] == "spatial" and r["weight_bytes"] >= 190,
+                        lambda r: r["family"] == "spatial" and r["weight_bytes"] < 190,
+                        lambda r: r["family"] == "elm_relu",
+                    ):
+                        if len(chosen) >= max_count:
+                            break
+                        matches = [r for r in tier_rows if pred(r)]
+                        if matches:
+                            _try_add(matches[0], best_wm, best_pair_mode)
+                else:
+                    # High-Acc head-to-head across: best elm_skip (~464B), best large 2-byte pair (~442B), best elm_relu (~472B), best 2-byte ~338B
+                    for pred in (
+                        lambda r: r["family"] == "elm_skip" and r["weight_bytes"] >= 380,
+                        lambda r: r["family"] == "pair2b" and r["weight_bytes"] >= 360,
+                        lambda r: r["family"] == "elm_relu" and r["weight_bytes"] >= 380,
+                        lambda r: r["family"] == "pair2b" and r["weight_bytes"] < 360,
+                    ):
+                        if len(chosen) >= max_count:
+                            break
+                        matches = [r for r in tier_rows if pred(r)]
+                        if matches:
+                            _try_add(matches[0], best_wm, best_pair_mode)
+
                 for r in tier_rows:
                     if len(chosen) >= max_count:
                         break
                     _try_add(r, best_wm, best_pair_mode)
-                if len(chosen) < max_count and best_wm != "pow" and tier_rows:
-                    _try_add(tier_rows[0], "pow", best_pair_mode)
                 return chosen[:max_count]
 
             finalists = {{
                 "nano": pick_tier_finalists("nano", 4 if fast_gpu else 3),
-                "compact": pick_tier_finalists("compact", 4),
-                "highacc": pick_tier_finalists("highacc", 5 if fast_gpu else 4),
+                "compact": pick_tier_finalists("compact", 4 if fast_gpu else 3),
+                "highacc": pick_tier_finalists("highacc", 4 if fast_gpu else 3),
             }}
             for tier, items in finalists.items():
                 log(
@@ -882,13 +904,13 @@ def generate_colab_search_script(
                 )
 
             # =====================================================================
-            # STAGE 2A: Discrete Multi-Architecture Tournament Across All 3 Tiers
+            # STAGE 2A: Fast Stratified Discrete Tournament (10k train -> full 3.5k val)
             # =====================================================================
-            log("=== Stage 2A: Discrete GPU Tournament ===")
+            log("=== Stage 2A: Discrete GPU Tournament (10k stratified train -> full raw val) ===")
             stage2a_results: dict[str, list[dict]] = {{"nano": [], "compact": [], "highacc": []}}
-            tourn_restarts = 4 if fast_gpu else 2
-            tourn_sweeps = 16 if fast_gpu else 12
-            tourn_soft_steps = 400 if fast_gpu else 300
+            tourn_restarts = 3 if fast_gpu else 2
+            tourn_sweeps = 12 if fast_gpu else 10
+            tourn_soft_steps = 350 if fast_gpu else 260
 
             for tier in ("nano", "compact", "highacc"):
                 for idx_c, cand in enumerate(finalists[tier]):
@@ -897,32 +919,28 @@ def generate_colab_search_script(
                     D_c = get_dictionary(25, cfg.weight_mode)
                     bpf, alpha = pair_mode_to_budget(cfg.pair_mode)
 
-                    # Keep tournament brisk for large-F candidates on L4
-                    eff_restarts = tourn_restarts
-                    eff_sweeps = tourn_sweeps
-                    if (not fast_gpu) and cfg.num_weight_bytes >= 320:
-                        eff_restarts = 2
-                        eff_sweeps = 10
+                    # Use full 27k on A100/H100, or stratified 10k subset (s1b_idx) on L4/T4 so Stage 2A stays brisk
+                    x_tourn_tr = x_tr_n if fast_gpu else x_tr_n[s1b_idx]
+                    y_tourn_tr = y_train if fast_gpu else y_tr_sub
 
                     sr = search_jelly_weights(
-                        x_tr_n,
-                        y_train,
+                        x_tourn_tr,
+                        y_tourn_tr,
                         D_c,
                         X_val=x_va_n,
                         y_val=y_val,
                         config=SearchConfig(
                             bytes_per_feature=bpf,
                             pair_alpha=alpha,
-                            num_restarts=eff_restarts,
+                            num_restarts=tourn_restarts,
                             soft_steps=tourn_soft_steps,
                             soft_batch_size=2048,
                             soft_lr=0.15,
-                            cd_sweeps=eff_sweeps,
+                            cd_sweeps=tourn_sweeps,
                             cd_warmup_ce_sweeps=2,
                             sa_temp_start=0.004,
                             sa_temp_end=0.0,
-                            polish_pairs=48 if fast_gpu else 24,
-                            polish_top_k=16,
+                            polish_pairs=0,
                             max_tile_mb=max_tile_mb,
                             seed=SEED + 1000 + idx_c * 37,
                             device=str(dev),
@@ -956,12 +974,18 @@ def generate_colab_search_script(
                 )
 
             # =====================================================================
-            # STAGE 2B: Deep Champion Refinement (Multi-Restart + ST-Gumbel + Polish)
+            # STAGE 2B: Full-27k Deep Champion Optimization (Guaranteed Per-Tier Budget)
             # =====================================================================
-            log("=== Stage 2B: Deep Champion Optimization & Multi-Pass Polish ===")
+            log("=== Stage 2B: Full-27k Deep Champion Optimization & Multi-Pass Polish ===")
             champions: dict[str, dict] = {{}}
 
-            def refine_champion(cand_rec: dict, seed_offset: int, deep_restarts: int, deep_sweeps: int) -> dict:
+            def refine_champion(
+                cand_rec: dict,
+                seed_offset: int,
+                deep_restarts: int,
+                deep_sweeps: int,
+                tier_deadline: float,
+            ) -> dict:
                 cfg = JellyTemplateConfig(**cand_rec["config"])
                 x_tr_raw, x_va_raw, x_tr_n, x_va_n = get_feats(cfg)
                 D_c = get_dictionary(25, cfg.weight_mode)
@@ -992,8 +1016,27 @@ def generate_colab_search_script(
                             f"(EN={{ev['val_en_acc']*100:.2f}}%, ZH={{ev['val_zh_acc']*100:.2f}}%) train={{ev['train_acc']*100:.2f}}%"
                         )
 
-                # Pass 1: Additional diverse multi-restart search_jelly_weights
-                if deep_restarts > 0 and elapsed() < SOFT_BUDGET_SEC:
+                # Pass 0: Upgrade Stage 2A winner onto FULL 27k with greedy CD right away
+                cd_up = discrete_coordinate_search(
+                    x_tr_eff,
+                    y_train,
+                    D_c,
+                    init_idx=best_w,
+                    X_val=x_va_eff,
+                    y_val=y_val,
+                    device=dev,
+                    max_sweeps=14,
+                    warmup_ce_sweeps=0,
+                    objective="acc_margin",
+                    sa_temp_start=0.0,
+                    max_tile_mb=max_tile_mb,
+                    patience=3,
+                    seed=SEED + seed_offset + 11,
+                )
+                _consider("full27k_upgrade_cd", cd_up.best_idx)
+
+                # Pass 1: Full-27k multi-restart search_jelly_weights
+                if deep_restarts > 0 and elapsed() < tier_deadline:
                     sr2 = search_jelly_weights(
                         x_tr_n,
                         y_train,
@@ -1004,14 +1047,14 @@ def generate_colab_search_script(
                             bytes_per_feature=bpf,
                             pair_alpha=alpha,
                             num_restarts=deep_restarts,
-                            soft_steps=600 if fast_gpu else 450,
+                            soft_steps=550 if fast_gpu else 420,
                             soft_batch_size=2048,
                             soft_lr=0.14,
                             cd_sweeps=deep_sweeps,
                             cd_warmup_ce_sweeps=2,
                             sa_temp_start=0.0035,
                             sa_temp_end=0.0,
-                            polish_pairs=80 if fast_gpu else 48,
+                            polish_pairs=64 if fast_gpu else 32,
                             polish_top_k=16,
                             max_tile_mb=max_tile_mb,
                             seed=SEED + seed_offset,
@@ -1020,8 +1063,8 @@ def generate_colab_search_script(
                     )
                     _consider("deep_multirestart", sr2.weights_idx)
 
-                # Pass 2: Straight-Through Gumbel-Softmax warm-start + deep CD
-                if elapsed() < SOFT_BUDGET_SEC:
+                # Pass 2: Straight-Through Gumbel-Softmax warm-start + deep CD on full 27k
+                if elapsed() < tier_deadline:
                     teacher = fit_linear_teacher(x_tr_n, y_train, x_va_n, y_val, num_classes=25, device=dev, ce_steps=60)
                     soft_st = optimize_soft_dictionary(
                         x_tr_eff,
@@ -1031,7 +1074,7 @@ def generate_colab_search_script(
                         y_val=y_val,
                         teacher_W=teacher.W,
                         device=dev,
-                        steps=700 if fast_gpu else 500,
+                        steps=650 if fast_gpu else 480,
                         batch_size=2048,
                         lr=0.12,
                         tau_start=1.8,
@@ -1059,26 +1102,8 @@ def generate_colab_search_script(
                     )
                     _consider("st_gumbel_cd", cd_st.best_idx)
 
-                # Pass 3: Deep greedy CD + low-temp SA escape + wide pairwise swap polish from current best
-                if elapsed() < SOFT_BUDGET_SEC + 180:
-                    cd_greedy = discrete_coordinate_search(
-                        x_tr_eff,
-                        y_train,
-                        D_c,
-                        init_idx=best_w,
-                        X_val=x_va_eff,
-                        y_val=y_val,
-                        device=dev,
-                        max_sweeps=16,
-                        warmup_ce_sweeps=0,
-                        objective="acc_margin",
-                        sa_temp_start=0.0,
-                        max_tile_mb=max_tile_mb,
-                        patience=4,
-                        seed=SEED + seed_offset + 131,
-                    )
-                    _consider("greedy_polish_1", cd_greedy.best_idx)
-
+                # Pass 3: Pairwise swap polish + low-temp SA escape + final greedy cleanup
+                if elapsed() < tier_deadline + 90:
                     pol = pairwise_swap_polish(
                         x_tr_eff,
                         y_train,
@@ -1088,7 +1113,7 @@ def generate_colab_search_script(
                         y_val=y_val,
                         device=dev,
                         pairs=explicit_pairs,
-                        max_pairs=112 if fast_gpu else 64,
+                        max_pairs=96 if fast_gpu else 48,
                         top_k_per_feat=16,
                         max_tile_mb=max_tile_mb,
                         seed=SEED + seed_offset + 151,
@@ -1103,7 +1128,7 @@ def generate_colab_search_script(
                         X_val=x_va_eff,
                         y_val=y_val,
                         device=dev,
-                        max_sweeps=14,
+                        max_sweeps=12,
                         warmup_ce_sweeps=0,
                         objective="acc_margin",
                         sa_temp_start=0.0015,
@@ -1139,25 +1164,42 @@ def generate_colab_search_script(
                 out["refinement_sec"] = round(time.monotonic() - t_ref0, 2)
                 return out
 
+            # Allocate proportional per-tier Stage 2B budgets so highacc is NEVER starved
+            stage2b_start = elapsed()
+            stage2b_total = max(450.0, SOFT_BUDGET_SEC - stage2b_start)
+            tier_shares = {{"nano": 0.22, "compact": 0.33, "highacc": 0.45}}
+            cum_deadline = stage2b_start
+
             for t_i, tier in enumerate(("nano", "compact", "highacc")):
+                cum_deadline += stage2b_total * tier_shares[tier]
                 top_list = stage2a_results[tier]
-                # Refine top-2 finalists if fast GPU or plenty of budget remains, else top-1
-                num_to_refine = 2 if (len(top_list) >= 2 and (fast_gpu or elapsed() < SOFT_BUDGET_SEC * 0.65)) else 1
+                # Refine top-2 on fast GPU (or if runner-up is within 0.6% val accuracy on L4)
+                close_second = (
+                    len(top_list) >= 2
+                    and (top_list[0]["eval"]["val_acc"] - top_list[1]["eval"]["val_acc"]) <= 0.006
+                )
+                num_to_refine = 2 if (len(top_list) >= 2 and (fast_gpu or close_second)) else 1
                 refined_cands = []
                 for k_i in range(num_to_refine):
                     c_rec = top_list[k_i]
-                    rem = max(60.0, SOFT_BUDGET_SEC - elapsed())
                     if fast_gpu:
                         d_restarts = 6 if k_i == 0 else 4
                         d_sweeps = 22
                     else:
-                        d_restarts = 4 if (k_i == 0 and rem > 360) else (2 if rem > 180 else 1)
-                        d_sweeps = 18 if c_rec["weight_bytes"] <= 220 else 14
+                        d_restarts = (4 if c_rec["weight_bytes"] <= 220 else 3) if k_i == 0 else 2
+                        d_sweeps = 18 if c_rec["weight_bytes"] <= 220 else 15
+                    cand_deadline = cum_deadline if (k_i == num_to_refine - 1) else (elapsed() + (cum_deadline - elapsed()) * 0.65)
                     log(
                         f"Refining {{tier}} #{{k_i+1}} {{c_rec['name']}} ({{c_rec['total_bytes']}}B, "
-                        f"base val={{c_rec['eval']['val_acc']*100:.2f}}%, restarts={{d_restarts}}, sweeps={{d_sweeps}})..."
+                        f"2A val={{c_rec['eval']['val_acc']*100:.2f}}%, restarts={{d_restarts}}, sweeps={{d_sweeps}})..."
                     )
-                    ref = refine_champion(c_rec, seed_offset=5000 + t_i * 500 + k_i * 211, deep_restarts=d_restarts, deep_sweeps=d_sweeps)
+                    ref = refine_champion(
+                        c_rec,
+                        seed_offset=5000 + t_i * 500 + k_i * 211,
+                        deep_restarts=d_restarts,
+                        deep_sweeps=d_sweeps,
+                        tier_deadline=cand_deadline,
+                    )
                     refined_cands.append(ref)
                     gc.collect()
                     if cuda_ok:
