@@ -71,6 +71,7 @@ def normalize_handwritten_image(
     target_size: int = 28,
     inner_box: int = 20,
     invert: bool = False,
+    invert_bg: float | None = None,
     denoise_floor: float = 10.0,
     com_target: float = 14.0,
     contrast_percentile: float = 99.0,
@@ -96,10 +97,13 @@ def normalize_handwritten_image(
             arr = arr.mean(axis=-1)
 
     if invert:
-        # Estimate paper background from border pixels (or 255 for clean GNT crops).
-        border = np.concatenate([arr[0, :], arr[-1, :], arr[:, 0], arr[:, -1]])
-        bg = float(np.percentile(border, 85)) if border.size else 255.0
-        bg = max(bg, 180.0)
+        if invert_bg is not None:
+            bg = float(invert_bg)
+        else:
+            # Estimate paper background from border pixels (or 255 for clean GNT crops).
+            border = np.concatenate([arr[0, :], arr[-1, :], arr[:, 0], arr[:, -1]])
+            bg = float(np.percentile(border, 85)) if border.size else 255.0
+            bg = max(bg, 180.0)
         fg = np.clip(bg - arr, 0.0, 255.0)
     else:
         fg = np.clip(arr, 0.0, 255.0)
