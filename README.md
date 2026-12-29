@@ -26,17 +26,45 @@
 
 <br />
 
-<a href="assets/jelly_bilingual_promo.mp4">
-  <img src="assets/jelly_bilingual_showcase.gif" width="600" alt="Jelly Bilingual Golf promotional showcase: 443-byte 25-class bilingual digits classifier (93.31% test accuracy) and 619-byte 52-class EN+ZH handwritten character classifier (75.01% test accuracy)" />
-</a>
+</div>
+
+https://github.com/user-attachments/assets/144c579c-2018-46c4-9dfc-28d4cbd225e7
+
+<div align="center">
 
 <p>
   <sub>
-    <b>Watch full 1080×1080 60 fps H.264 video:</b>
-    <a href="assets/jelly_bilingual_promo.mp4"><code>assets/jelly_bilingual_promo.mp4</code></a>
-    — Every heatmap cell and probability bar is computed live from <code>jelly_engine</code> as real human handwritten strokes are drawn.
+    <b>1080×1080 · 60 fps H.264 showcase</b> (<a href="assets/jelly_bilingual_promo.mp4"><code>assets/jelly_bilingual_promo.mp4</code></a>) —
+    Every heatmap cell and probability bar is computed live from <code>jelly_engine</code> as real human handwritten strokes are drawn.
   </sub>
 </p>
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <a href="assets/showcase_card_digits25.png">
+        <img src="assets/showcase_card_digits25.png" alt="Bilingual-Digits-25 in 443 bytes (93.31% test accuracy) predicting handwritten Chinese numeral 万" width="100%" />
+      </a>
+      <br />
+      <sub><b>Bilingual-Digits-25</b> · <code>443 B</code> (<code>51 + 392</code>) · <b>93.31%</b> test accuracy</sub>
+    </td>
+    <td align="center" width="50%">
+      <a href="assets/showcase_card_chars52.png">
+        <img src="assets/showcase_card_chars52.png" alt="Bilingual-Chars-52 in 619 bytes (75.01% test accuracy) predicting handwritten Chinese character 中" width="100%" />
+      </a>
+      <br />
+      <sub><b>Bilingual-Chars-52</b> · <code>619 B</code> (<code>69 + 550</code>) · <b>75.01%</b> test accuracy</sub>
+    </td>
+  </tr>
+</table>
+
+<details>
+  <summary><sub>View inline animated GIF fallback (<code>assets/jelly_bilingual_showcase.gif</code>) for offline Markdown viewers</sub></summary>
+  <br />
+  <a href="assets/jelly_bilingual_promo.mp4">
+    <img src="assets/jelly_bilingual_showcase.gif" width="540" alt="Jelly Bilingual Golf animated GIF preview" />
+  </a>
+</details>
 
 </div>
 
@@ -65,6 +93,12 @@ All 7 compiled `.jelly` binaries are checked into `jelly_engine/` and `models/` 
 
 ### Unified Sub-1KB Pareto Frontier
 
+<p align="center">
+  <a href="assets/pareto_frontier.png">
+    <img src="assets/pareto_frontier.png" width="900" alt="Sub-1KB Jelly SBCS Pareto Frontier plotting standalone program bytes against held-out test accuracy across all 7 models" />
+  </a>
+</p>
+
 | Suite | Tier | Program | Total Bytes | Code + Weights | Bytes / Class | Test Acc | EN Split | ZH Split | Full EN Test | CLI Parity |
 |---|---|---|---:|---:|---:|---:|---:|---:|---:|:---:|
 | **`MNIST-96`** *(10 cls)* | Baseline | [`MNIST-96.jelly`](jelly_engine/MNIST-96.jelly) | **96 B** | `42 + 54` | `9.60` | **95.13%** *(9,513/10,000)* | 95.13% | — | 95.13% | **100%** |
@@ -86,6 +120,25 @@ All suites share unified $28 \times 28$ `uint8` white-on-black stroke normalizat
 | **`Bilingual-Chars-52`** | `52` | Upright `.T` EMNIST Letters (`A–Z`) + CASIA-HWDB 1.0+1.1 (`中文人大天日月山水火木金土心手口目田力学生国家爱和平`, 720 writers: 576/72/72 disjoint) | `45,500 / 5,590 / 8,190` *(+20.8k EMNIST)* | $22 \times 22$ aspect-preserving inner box, COM-centered in $28 \times 28$ |
 
 > **Data Hygiene:** Raw datasets and `.npz` bundles stay outside Git (ignored by `.gitignore`). Only reproducible builders (`datasets/`) and SHA-256 manifests (`datasets/*_manifest.json`) are version-controlled.
+
+<table>
+  <tr>
+    <td align="center" width="50%" valign="top">
+      <a href="assets/dataset_digits25_preview.png">
+        <img src="assets/dataset_digits25_preview.png" alt="Bilingual-Digits-25 human handwriting preview across 10 MNIST digits and 15 Chinese-MNIST numerals" width="100%" />
+      </a>
+      <br />
+      <sub><b>Bilingual-Digits-25</b> — 25 real human handwritten numeral classes (<code>0–9</code> + <code>零–亿</code>)</sub>
+    </td>
+    <td align="center" width="50%" valign="top">
+      <a href="assets/dataset_chars52_preview.png">
+        <img src="assets/dataset_chars52_preview.png" alt="Bilingual-Chars-52 human handwriting preview across 26 upright EMNIST letters and 26 CASIA-HWDB Chinese characters" width="100%" />
+      </a>
+      <br />
+      <sub><b>Bilingual-Chars-52</b> — 52 real human handwritten character classes (<code>A–Z</code> + 26 CASIA-HWDB Chinese characters)</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 
@@ -188,6 +241,12 @@ python -m web_demo.server --port 8765
 # Open http://127.0.0.1:8765
 ```
 
+<p align="center">
+  <a href="assets/web_demo_ui.png">
+    <img src="assets/web_demo_ui.png" width="900" alt="Interactive Bilingual Jelly Classifier Web Demo verifying handwritten Chinese numeral 万 in 443 bytes against the official Jelly CLI" />
+  </a>
+</p>
+
 ### 3. Promotional Video Renderer
 
 Regenerate the deterministic `1080×1080` 60 fps H.264 showcase video and README preview GIF from any combination of trained checkpoints:
@@ -252,7 +311,13 @@ jelly-bilingual-golf/
 ├── .github/workflows/ci.yml         # Manual-only workflow_dispatch tiered CI pipeline
 ├── assets/
 │   ├── jelly_bilingual_promo.mp4    # 1080x1080 60fps H.264 dual-benchmark promo video
-│   └── jelly_bilingual_showcase.gif # Lean (< 2 MB) inline README preview animation
+│   ├── jelly_bilingual_showcase.gif # Lean (< 2 MB) inline README preview animation
+│   ├── showcase_card_digits25.png   # 1080x1080 keyframe hero card for Digits-25 (443 B)
+│   ├── showcase_card_chars52.png    # 1080x1080 keyframe hero card for Chars-52 (619 B)
+│   ├── pareto_frontier.png          # Sub-1KB program bytes vs. test accuracy Pareto chart
+│   ├── web_demo_ui.png              # Live interactive Web Demo UI & Jelly CLI badge capture
+│   ├── dataset_digits25_preview.png # Real human handwriting contact sheet (25 numerals)
+│   └── dataset_chars52_preview.png  # Real human handwriting contact sheet (52 characters)
 ├── docs/
 │   ├── architecture.md              # 3-stage Jelly paradigm, math, & GPU search design
 │   ├── benchmarks.md                # Full Pareto tables, ablations, per-class stats, & hashes
